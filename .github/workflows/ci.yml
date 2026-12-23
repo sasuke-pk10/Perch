@@ -30,27 +30,96 @@ jobs:
       - run: npm test
       - run: npm run build
 
+  # WSL に入れる perch。ディストリビューションによらず動くよう、静的にリンクする。
   agent:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        include:
+          - { os: ubuntu-latest, arch: x86_64 }
+          - { os: ubuntu-24.04-arm, arch: aarch64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    env:
+      TARGET: ${{ matrix.arch }}-unknown-linux-musl
     steps:
       - uses: actions/checkout@v7
-      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy --target $TARGET && rustup default stable
       - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update -qq && sudo apt-get install -qq zsh
       - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace --exclude perch-app --all-targets -- -D warnings
+      - run: cargo test --locked --workspace --exclude perch-app
+      - run: cargo build --locked --release -p perch-agent --target $TARGET
+      - run: mv target/$TARGET/release/perch perch-${{ matrix.arch }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: perch-${{ matrix.arch }}
+          path: perch-${{ matrix.arch }}
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: mkdir -p ui/dist
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
-      # WSL のディストリビューションによらず動くよう、静的にリンクする。
-      - if: runner.os == 'Linux'
-        run: |
-          rustup target add x86_64-unknown-linux-musl
-          cargo build --locked --release -p perch-agent --target x86_64-unknown-linux-musl
-      - if: runner.os == 'Linux'
+
+  windows:
+    needs: agent
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: perch-*
+          path: app/resources
+          merge-multiple: true
+      - run: npm ci
+        working-directory: ui
+      - run: ../ui/node_modules/.bin/tauri build --no-bundle
+        shell: bash
+        working-directory: app
+      - run: cargo clippy --locked --release -p perch-app -p perch-platform --all-targets -- -D warnings
+      - run: cargo test --locked --release -p perch-app -p perch-platform
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Perch-windows-x64
+          path: |
+            target/release/Perch.exe
+            target/release/resources
+
+  desktop:
+    needs: windows
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: Perch-windows-x64
+          path: perch
+      - uses: Vampire/setup-wsl@v7
+        with:
+          distribution: Ubuntu-24.04
+          wsl-version: 2
+      - run: pip install playwright pillow
+      - run: python tests/windows/desktop.py perch/Perch.exe crates/perch-agent/tests/fake-claude.py shots
+        env:
+          PYTHONUTF8: 1
+      - if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: perch-linux-x64
-          path: target/x86_64-unknown-linux-musl/release/perch
+          name: shots
+          path: shots

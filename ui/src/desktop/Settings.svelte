@@ -1,0 +1,225 @@
+<script lang="ts">
+  import Bird from '../overlay/Bird.svelte';
+  import { chirp } from '../overlay/sound';
+  import '../overlay/tokens.css';
+  import { app, type Distribution, type Settings } from './app';
+
+  let { first }: { first: Settings } = $props();
+  // svelte-ignore state_referenced_locally
+  let settings = $state(structuredClone(first));
+  let distributions = $state<Distribution[]>();
+  let installed = $state<Record<string, boolean>>({});
+  let busy = $state('');
+  let note = $state<Record<string, string>>({});
+  let problem = $state('');
+
+  const dark = matchMedia('(prefers-color-scheme: dark)');
+  let theme = $state(dark.matches ? 'dark' : 'light');
+  dark.onchange = () => (theme = dark.matches ? 'dark' : 'light');
+
+  async function save() {
+    problem = '';
+    try {
+      await app.saveSettings($state.snapshot(settings));
+    } catch (error) {
+      problem = `設定を保存できませんでした。${error}`;
+    }
+  }
+  async function look() {
+    try {
+      distributions = await app.distributions();
+      // 止まっている WSL は、調べるだけで起動してしまうので触れない。
+      await Promise.all(distributions.filter(({ running }) => running).map(({ name }) => check(name)));
+    } catch (error) {
+      distributions = [];
+      problem = `WSL の一覧を取れませんでした。${error}`;
+    }
+  }
+  async function check(name: string) {
+    installed[name] = await app.isInstalled(name);
+  }
+  async function change(name: string, action: 'install' | 'remove') {
+    busy = name;
+    note[name] = '';
+    try {
+      await app[action](name);
+      installed[name] = action === 'install';
+      note[name] =
+        action === 'install'
+          ? '入れました。新しく開いたターミナルから、いつものコマンドで使えます。'
+          : '取り除きました。シェルの設定も元に戻しています。';
+    } catch (error) {
+      note[name] = `${action === 'install' ? '入れられませんでした' : '取り除けませんでした'}。${error}`;
+    }
+    busy = '';
+  }
+  void look();
+</script>
+
+<main class="perch" data-theme={theme}>
+  <section>
+    <h1>WSL とつなぐ</h1>
+    <p>
+      WSL のホームに Perch を1つ置き、シェルの設定に1行足します。claude、agy、codex、kiro-cli
+      を、いつもの名前のまま Perch が見守れるようになります。
+    </p>
+    {#each distributions ?? [] as { name, running } (name)}
+      <div class="row">
+        <div>
+          <b>{name}</b>
+          <span class="soft">{installed[name] ? 'つながっています' : running ? 'まだ入っていません' : '停止中'}</span>
+        </div>
+        {#if installed[name] || !running}
+          <button class="link" disabled={busy !== ''} onclick={() => change(name, 'remove')}>取り除く</button>
+        {/if}
+        <button class={['act', { main: !installed[name] }]} disabled={busy !== ''} onclick={() => change(name, 'install')}>
+          {busy === name ? '作業中…' : installed[name] ? '入れ直す' : '入れる'}
+        </button>
+        {#if note[name]}<p class="note" role="status">{note[name]}</p>{/if}
+      </div>
+    {:else}
+      <p class="soft">{distributions ? 'WSL が見つかりません。WSL を入れてから、この画面を開き直してください。' : '調べています…'}</p>
+    {/each}
+  </section>
+
+  <section>
+    <h1>見た目と音</h1>
+    <div class="row looks" role="radiogroup" aria-label="エージェントの見た目">
+      {#each [['bird', '鳥'], ['dot', 'ポッチ']] as const as [value, label] (value)}
+        <label class={{ chosen: settings.look === value }}>
+          <input type="radio" name="look" {value} bind:group={settings.look} onchange={save} />
+          <Bird color="#2492a6" activity="working" look={value} wire />
+          <Bird color="#d0708d" activity="waiting" look={value} wire />
+          <span>{label}</span>
+        </label>
+      {/each}
+    </div>
+    <div class="row">
+      <label class="volume">
+        音量
+        <input
+          type="range" min="0" max="1" step="0.05"
+          bind:value={settings.volume}
+          onchange={() => {
+            chirp('done', settings.volume);
+            void save();
+          }}
+        />
+        <output>{settings.volume === 0 ? '消音' : `${Math.round(settings.volume * 100)}%`}</output>
+      </label>
+    </div>
+  </section>
+
+  <section>
+    <h1>プロジェクトの名前</h1>
+    <p>名前を付けないフォルダーは、フォルダー名で表示します。</p>
+    {#each settings.projects as project, index (project)}
+      <div class="row project">
+        <input aria-label="フォルダー" placeholder="~/work/shop" bind:value={project.folder} onchange={save} />
+        <input aria-label="表示する名前" placeholder="お店" bind:value={project.name} onchange={save} />
+        <button
+          class="link"
+          onclick={() => {
+            settings.projects.splice(index, 1);
+            void save();
+          }}>消す</button
+        >
+      </div>
+    {/each}
+    <button class="act" onclick={() => settings.projects.push({ folder: '', name: '' })}>名前を付ける</button>
+  </section>
+  {#if problem}<p class="note" role="alert">{problem}</p>{/if}
+</main>
+
+<style>
+  :global(body) {
+    margin: 0;
+  }
+  main {
+    min-height: 100vh;
+    padding: 24px 28px 32px;
+    background: var(--sky-lift);
+  }
+  section + section {
+    margin-top: 28px;
+    padding-top: 22px;
+    border-top: 1px solid var(--sky-sink);
+  }
+  h1 {
+    margin: 0 0 4px;
+    font-size: 15px;
+  }
+  p {
+    margin: 0 0 12px;
+    max-width: 62ch;
+    color: var(--ink-soft);
+  }
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 14px;
+    padding: 8px 0;
+  }
+  .row > div {
+    flex: 1;
+  }
+  .soft {
+    margin-left: 10px;
+    color: var(--ink-soft);
+  }
+  .note {
+    flex-basis: 100%;
+    margin: 0;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+  .looks label {
+    display: flex;
+    align-items: end;
+    gap: 6px;
+    padding: 12px 16px 10px;
+    border-radius: 8px;
+    background: var(--sky);
+    cursor: pointer;
+  }
+  .looks span {
+    margin-left: 8px;
+  }
+  .looks .chosen {
+    box-shadow: inset 0 0 0 2px var(--ink);
+  }
+  .looks input {
+    position: absolute;
+    opacity: 0;
+  }
+  .looks label:focus-within {
+    outline: 2px solid var(--ink);
+    outline-offset: 2px;
+  }
+  .volume {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: 14px;
+  }
+  .volume input {
+    flex: 1;
+    accent-color: var(--ink);
+  }
+  output {
+    min-width: 4ch;
+    text-align: right;
+  }
+  .project input {
+    flex: 1;
+    min-width: 120px;
+    height: 34px;
+    padding: 0 10px;
+    font: inherit;
+    color: inherit;
+    background: var(--sky);
+    border: 1px solid var(--wire);
+    border-radius: 6px;
+  }
+</style>

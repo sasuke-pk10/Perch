@@ -22,6 +22,7 @@ use crate::{
     relay::{Relay, Signals},
     screen::{Screen, Size},
     session::Tracker,
+    setup,
     signal::{self, Signal},
     transcript,
 };
@@ -207,6 +208,9 @@ fn start(command: &[OsString]) -> io::Result<Session> {
         screen.clone(),
         tracker.clone(),
     )?;
+    if cli.is_some() {
+        thread::Builder::new().spawn(setup::wake)?;
+    }
     let signals = Signals::listen()?;
     let terminal = RawMode::enable(0)?;
     let env = [(SESSION_ID, id.into()), (SOCKET, env_socket.into())];

@@ -41,6 +41,7 @@ impl Terminal {
         let mut vars = vec![
             ("PERCH_RUNTIME_DIR", dir.clone().into_os_string()),
             ("PERCH_OFF", "".into()),
+            ("PERCH_WAKE_DIR", "/nonexistent".into()),
         ];
         vars.extend(env.iter().map(|(name, value)| (*name, value.into())));
         Self::watch(

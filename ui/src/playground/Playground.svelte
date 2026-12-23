@@ -1,11 +1,13 @@
 <script lang="ts">
   import type { DeliveryOutcome } from '../inbox/protocol';
+  import { browserHost } from '../overlay/host';
   import Perch from '../overlay/Perch.svelte';
   import { chirp } from '../overlay/sound';
   import { MockAgent } from './mockAgent';
   import { scenarios } from './scenarios';
 
   const agent = new MockAgent();
+  const host = browserHost();
   let theme = $state<'light' | 'dark'>('light');
   let look = $state<'bird' | 'dot'>('bird');
   let speed = $state(1);
@@ -111,7 +113,7 @@
   <div class="taskbar">
     <div class="apps" aria-hidden="true">{#each { length: 5 } as _, index (index)}<i></i>{/each}</div>
     <div class="tray">
-      <Perch link={agent} {theme} {look} {speed} {volume} />
+      <Perch link={agent} {host} {theme} {look} {speed} {volume} />
       <span aria-hidden="true">あ</span>
       <span aria-hidden="true">{clock}</span>
     </div>

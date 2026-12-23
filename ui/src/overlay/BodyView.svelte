@@ -1,8 +1,10 @@
 <script lang="ts">
+  import { useHost } from './host';
   import DOMPurify from 'dompurify';
   import { marked } from 'marked';
   import type { Body } from '../inbox/protocol';
 
+  const host = useHost();
   let { body }: { body: Body } = $props();
   /** 本文は外部の文章を含みうる。通信や偽のボタンを作れる要素は通さない。 */
   const ALLOWED_TAGS = [
@@ -25,7 +27,7 @@
     const link = (event.target as Element).closest('a');
     if (!link) return;
     event.preventDefault();
-    if (/^https?:\/\//i.test(link.getAttribute('href') ?? '')) window.open(link.href, '_blank', 'noopener');
+    if (/^https?:\/\//i.test(link.getAttribute('href') ?? '')) host.openLink(link.href);
   }
 </script>
 

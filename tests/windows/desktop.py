@@ -1,0 +1,388 @@
+"""本物の Windows デスクトップと WSL で、Perch を最初から最後まで動かす。
+
+画面の中身は WebView2 の開発者用の口から読み、操作は本物のマウスとキーボードの入力で行う。
+使い方: python desktop.py <Perch.exe> <代役の CLI> <画像の出力先>
+"""
+
+import ctypes
+import json
+import os
+import subprocess
+import sys
+import time
+import traceback
+from ctypes import wintypes
+from pathlib import Path
+
+from PIL import ImageGrab
+from playwright.sync_api import sync_playwright
+
+PERCH, FAKE, OUT = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
+DISTRO = "Ubuntu-24.04"
+user32 = ctypes.windll.user32
+user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+results = []
+
+
+# ---- Windows の操作 ----
+
+
+class Input(ctypes.Structure):
+    class _Union(ctypes.Union):
+        class Mouse(ctypes.Structure):
+            _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG), ("data", wintypes.DWORD),
+                        ("flags", wintypes.DWORD), ("time", wintypes.DWORD), ("extra", ctypes.c_void_p)]
+
+        class Key(ctypes.Structure):
+            _fields_ = [("vk", wintypes.WORD), ("scan", wintypes.WORD), ("flags", wintypes.DWORD),
+                        ("time", wintypes.DWORD), ("extra", ctypes.c_void_p)]
+
+        _fields_ = [("mouse", Mouse), ("key", Key)]
+
+    _fields_ = [("type", wintypes.DWORD), ("value", _Union)]
+
+
+def send(*inputs):
+    array = (Input * len(inputs))(*inputs)
+    assert user32.SendInput(len(inputs), array, ctypes.sizeof(Input)) == len(inputs), "入力を送れない"
+
+
+def move(x, y):
+    # 実際の手の動きのように、少しずつ近づける。
+    at = wintypes.POINT()
+    user32.GetCursorPos(ctypes.byref(at))
+    for step in range(1, 9):
+        user32.SetCursorPos(int(at.x + (x - at.x) * step / 8), int(at.y + (y - at.y) * step / 8))
+        time.sleep(0.015)
+
+
+def click(x, y):
+    move(x, y)
+    time.sleep(0.1)
+    for flag in (0x0002, 0x0004):
+        event = Input(type=0)
+        event.value.mouse.flags = flag
+        send(event)
+        time.sleep(0.03)
+
+
+def press(vk):
+    for flags in (0, 2):
+        event = Input(type=1)
+        event.value.key.vk, event.value.key.flags = vk, flags
+        send(event)
+
+
+def write(text):
+    for char in text:
+        for flags in (4, 6):
+            event = Input(type=1)
+            event.value.key.scan, event.value.key.flags = ord(char), flags
+            send(event)
+        time.sleep(0.02)
+
+
+def front():
+    window = user32.GetForegroundWindow()
+    title, name = ctypes.create_unicode_buffer(300), ctypes.create_unicode_buffer(300)
+    user32.GetWindowTextW(window, title, 300)
+    user32.GetClassNameW(window, name, 300)
+    return window, title.value or name.value
+
+
+def window_titled(word):
+    found = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def look(window, _):
+        title = ctypes.create_unicode_buffer(300)
+        user32.GetWindowTextW(window, title, 300)
+        if word in title.value and user32.IsWindowVisible(window):
+            found.append(window)
+        return True
+
+    user32.EnumWindows(look, 0)
+    return found[0] if found else None
+
+
+def activate(window):
+    # 前面を変える許可を得るために、何もしないキーを一度押す。
+    press(0x87)
+    user32.ShowWindow(window, 9)
+    user32.SetForegroundWindow(window)
+    until(lambda: front()[0] == window, "窓を前に出せない")
+    time.sleep(0.3)
+
+
+# ---- 確認の道具 ----
+
+
+def until(check, what, seconds=15):
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        try:
+            value = check()
+            if value:
+                return value
+        except Exception as error:  # 画面の読み込み中など
+            value = error
+        time.sleep(0.1)
+    raise AssertionError(f"{what}（最後の値: {value!r}）")
+
+
+def shot(name):
+    ImageGrab.grab().save(OUT / f"{name}.png")
+
+
+def check(name):
+    def run(test):
+        started = time.time()
+        try:
+            detail = test()
+            results.append((True, name))
+            print(f"合格 {name} ({time.time() - started:.1f}秒) {detail or ''}", flush=True)
+        except Exception as error:
+            results.append((False, name))
+            print(f"不合格 {name}: {error}\n{traceback.format_exc(limit=-3)}", flush=True)
+            shot(f"失敗-{len(results):02}")
+
+    return run
+
+
+def wsl(script, check=True):
+    done = subprocess.run(["wsl.exe", "-d", DISTRO, "--", "bash", "-c", script], capture_output=True, encoding="utf-8")
+    assert not check or done.returncode == 0, done.stderr + done.stdout
+    return done.stdout
+
+
+def running():
+    done = subprocess.run(["wsl.exe", "--list", "--running", "--quiet"], capture_output=True, env={**os.environ, "WSL_UTF8": "1"})
+    return DISTRO in done.stdout.decode("utf-8", "replace")
+
+
+class Perch:
+    def __init__(self, playwright):
+        self.playwright = playwright
+        self.start()
+
+    def start(self):
+        env = {**os.environ, "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": "--remote-debugging-port=9222"}
+        self.process = subprocess.Popen([PERCH], env=env)
+        self.browser = until(lambda: self.playwright.chromium.connect_over_cdp("http://127.0.0.1:9222"), "Perch の画面につながらない", 30)
+
+    def page(self, name):
+        return until(lambda: next((page for context in self.browser.contexts for page in context.pages if name in page.url), None), f"{name} がない")
+
+    @property
+    def overlay(self):
+        return self.page("overlay.html")
+
+    def kill(self):
+        subprocess.run(["taskkill", "/F", "/PID", str(self.process.pid)], capture_output=True)
+        self.process.wait()
+
+    def spot(self, locator):
+        """要素の中心の、画面での位置。"""
+        box = until(lambda: locator.first.bounding_box(), f"{locator} が見えない")
+        ratio = self.overlay.evaluate("devicePixelRatio")
+        return (box["x"] + box["width"] / 2) * ratio, (box["y"] + box["height"] / 2) * ratio
+
+    def open_list(self):
+        away()
+        until(lambda: self.overlay.locator(".list").count() == 0, "一覧が閉じない")
+        move(*self.spot(self.overlay.locator(".band")))
+        until(lambda: self.overlay.locator(".list").count() == 1, "カーソルを乗せても一覧が開かない")
+        time.sleep(0.5)
+
+
+def away():
+    move(300, 200)
+    time.sleep(0.1)
+
+
+def item(perch, text):
+    return until(lambda: perch.overlay.locator(".list, .peek").get_by_text(text).count() > 0, f"「{text}」が一覧に出ない")
+
+
+def main(perch):
+    settings = perch.page("settings.html")
+
+    @check("最初の起動で設定画面が開き、WSL へ入れられる")
+    def _():
+        settings.get_by_text("まだ入っていません").wait_for(timeout=30000)
+        shot("01-設定")
+        settings.get_by_role("button", name="入れる", exact=True).first.click()
+        settings.get_by_text("入れました").wait_for(timeout=30000)
+        assert "Perch" in wsl("cat ~/.bashrc")
+        shot("02-導入後")
+
+    source = subprocess.run(["wsl.exe", "-d", DISTRO, "--", "wslpath", "-u", str(FAKE).replace("\\", "/")], capture_output=True, encoding="utf-8").stdout.strip()
+    wsl(f"mkdir -p ~/bin ~/shop && cp '{source}' ~/bin/claude && chmod +x ~/bin/claude && grep -q HOME/bin ~/.bashrc || echo 'PATH=$HOME/bin:$PATH' >> ~/.bashrc")
+    settings.close()
+
+    subprocess.Popen(["notepad.exe"])
+    editor = until(lambda: window_titled("Notepad"), "メモ帳が開かない")
+    terminal_process = subprocess.Popen(
+        ["conhost.exe", "wsl.exe", "-d", DISTRO, "--cd", "~/shop", "--", "bash", "-ic", "claude; exec bash"]
+    )
+    terminal = until(lambda: next((w for w in [window_titled("shop"), window_titled("wsl"), window_titled("claude")] if w), None), "ターミナルが開かない")
+
+    def type_in_terminal(text):
+        activate(terminal)
+        write(text)
+        press(0x0D)
+        time.sleep(0.2)
+        activate(editor)
+
+    @check("CLI を起動すると、帯に鳥が現れる")
+    def _():
+        started = time.time()
+        until(lambda: perch.overlay.locator(".band .seat").count() == 1, "鳥が現れない")
+        shot("03-稼働中")
+        x, y = perch.spot(perch.overlay.locator(".band"))
+        tray = wintypes.RECT()
+        user32.GetWindowRect(user32.FindWindowExW(user32.FindWindowW("Shell_TrayWnd", None), None, "TrayNotifyWnd", None), ctypes.byref(tray))
+        assert x < tray.left and tray.top < y < tray.bottom, f"帯 {x},{y} 通知領域 {tray.left},{tray.top}"
+        return f"起動から {time.time() - started:.1f}秒以内"
+
+    @check("質問が届くと帯が伸びて知らせ、作業中の窓からフォーカスを奪わない")
+    def _():
+        away()
+        type_in_terminal("ask")
+        until(lambda: "質問" in perch.overlay.locator(".band").inner_text(), "帯が伸びない")
+        time.sleep(0.6)
+        shot("04-質問の知らせ")
+        assert front()[0] == editor, front()
+
+    @check("カーソルを乗せると一覧が開き、選択肢を押すと CLI に届く")
+    def _():
+        perch.open_list()
+        shot("05-一覧")
+        assert front()[0] == editor, front()
+        click(*perch.spot(perch.overlay.get_by_role("button", name="ぶどう")))
+        until(lambda: perch.overlay.get_by_text("回答: ぶどう").count(), "返答が届かない")
+        assert front()[0] == editor, front()
+        shot("06-返答後")
+
+    @check("入力欄に日本語を書いて返答でき、終わると作業中の窓へ戻る")
+    def _():
+        type_in_terminal("ask")
+        until(lambda: perch.overlay.get_by_text("好きな果物は？").count() or perch.overlay.locator(".count.calling").count(), "質問が届かない")
+        perch.open_list()
+        click(*perch.spot(perch.overlay.locator(".list textarea")))
+        until(lambda: front()[0] != editor, "入力欄を押してもフォーカスが移らない", 3)
+        write("みかんがいい")
+        until(lambda: perch.overlay.locator(".list textarea").first.input_value() == "みかんがいい", "文字が入らない", 3)
+        shot("07-入力中")
+        press(0x0D)
+        until(lambda: perch.overlay.get_by_text("回答: みかんがいい").count(), "返答が届かない")
+        until(lambda: front()[0] == editor, "作業中の窓へ戻らない", 3)
+
+    @check("見えていない部分のクリックは、後ろの窓に届く")
+    def _():
+        away()
+        time.sleep(0.8)
+        rect = wintypes.RECT()
+        activate(terminal)
+        user32.SetWindowPos(editor, 0, 100, 100, 700, 450, 0x0010)
+        user32.GetWindowRect(editor, ctypes.byref(rect))
+        activate(editor)
+        activate(terminal)
+        user32.SetWindowPos(editor, 0, 0, 0, 0, 0, 0x0013)
+        at = wintypes.POINT(rect.left + 350, rect.top + 250)
+        user32.WindowFromPoint.argtypes, user32.WindowFromPoint.restype = [wintypes.POINT], wintypes.HWND
+        root = user32.GetAncestor(user32.WindowFromPoint(at), 2)
+        overlay = user32.FindWindowW(None, "Perch")
+        assert root != overlay, "Perch の透明な部分がクリックを受けている"
+        click(at.x, at.y)
+        until(lambda: front()[0] == editor, "後ろの窓に届かない", 3)
+
+    @check("計画を Peek で読み、理由を添えて差し戻せる")
+    def _():
+        type_in_terminal("plan")
+        until(lambda: perch.overlay.locator(".count.calling").count(), "計画が届かない")
+        perch.open_list()
+        shot("08-計画の一覧")
+        click(*perch.spot(perch.overlay.locator(".list").get_by_role("button", name="全文")))
+        until(lambda: perch.overlay.locator(".peek").count(), "Peek が開かない")
+        time.sleep(0.6)
+        shot("09-Peek")
+        click(*perch.spot(perch.overlay.locator(".peek textarea")))
+        write("手順を減らして")
+        press(0x0D)
+        until(lambda: perch.overlay.get_by_text("差し戻し: 手順を減らして").count() or perch.overlay.locator(".band").inner_text(), "差し戻しが届かない")
+        perch.open_list()
+        item(perch, "差し戻し: 手順を減らして")
+
+    @check("端末へのジャンプで、CLI を動かしている窓が前に出る")
+    def _():
+        perch.open_list()
+        click(*perch.spot(perch.overlay.locator(".list").get_by_role("button", name="ターミナル")))
+        until(lambda: front()[0] == terminal, "端末が前に出ない", 3)
+
+    @check("タスクバーを押しても、帯は上に残る")
+    def _():
+        away()
+        time.sleep(0.6)
+        bar = wintypes.RECT()
+        user32.GetWindowRect(user32.FindWindowW("Shell_TrayWnd", None), ctypes.byref(bar))
+        click(bar.left + 40, (bar.top + bar.bottom) // 2)
+        time.sleep(1)
+        shot("10-タスクバーを押した後")
+        x, y = perch.spot(perch.overlay.locator(".band"))
+        root = user32.GetAncestor(user32.WindowFromPoint(wintypes.POINT(int(x), int(y))), 2)
+        press(0x1B)
+        assert root == user32.FindWindowW(None, "Perch"), "タスクバーの下に隠れた"
+
+    @check("Perch を強制終了しても CLI は動き続け、開き直すと未処理が残っている")
+    def _():
+        type_in_terminal("ask")
+        until(lambda: perch.overlay.locator(".count.calling").count(), "質問が届かない")
+        perch.kill()
+        until(lambda: "perch bridge" not in wsl("ps -ef"), "bridge が残っている")
+        assert "claude" in wsl("ps -ef")
+        perch.start()
+        until(lambda: perch.overlay.locator(".count.calling").count(), "未処理が戻らない")
+        perch.open_list()
+        click(*perch.spot(perch.overlay.get_by_role("button", name="りんご")))
+        until(lambda: perch.overlay.get_by_text("回答: りんご").count(), "返答が届かない")
+        shot("11-再起動後")
+
+    @check("エクスプローラーを再起動しても、帯が戻る")
+    def _():
+        old = user32.FindWindowW("Shell_TrayWnd", None)
+        subprocess.run(["taskkill", "/F", "/IM", "explorer.exe"], capture_output=True)
+        time.sleep(2)
+        if not user32.FindWindowW("Shell_TrayWnd", None):
+            subprocess.Popen(["explorer.exe"])
+        until(lambda: user32.FindWindowW("Shell_TrayWnd", None) not in (0, None, old), "タスクバーが戻らない", 30)
+        time.sleep(4)
+        x, y = perch.spot(perch.overlay.locator(".band"))
+        root = user32.GetAncestor(user32.WindowFromPoint(wintypes.POINT(int(x), int(y))), 2)
+        shot("12-エクスプローラー再起動後")
+        assert root == user32.FindWindowW(None, "Perch"), "帯が見えない"
+
+    @check("すべての CLI が終わると、WSL は自分で止まる")
+    def _():
+        terminal_process.kill()
+        started = time.time()
+        until(lambda: perch.overlay.locator(".band .seat").count() == 0, "鳥が残っている")
+        until(lambda: not running(), "WSL が動き続けている", 150)
+        return f"{time.time() - started:.0f}秒"
+
+
+OUT.mkdir(parents=True, exist_ok=True)
+with sync_playwright() as playwright:
+    perch = Perch(playwright)
+    try:
+        main(perch)
+    except Exception as error:
+        results.append((False, "途中で止まった"))
+        print(f"途中で止まった: {error}\n{traceback.format_exc()}", flush=True)
+        shot("途中で止まった")
+    perch.kill()
+
+failed = [name for passed, name in results if not passed]
+print(f"{len(results)}件中 {len(results) - len(failed)}件合格")
+(OUT / "結果.json").write_text(json.dumps(results, ensure_ascii=False, indent=1), encoding="utf-8")
+sys.exit(1 if failed else 0)

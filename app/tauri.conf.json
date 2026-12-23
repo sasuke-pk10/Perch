@@ -1,0 +1,23 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Perch",
+  "identifier": "io.github.sasuke-pk10.perch",
+  "build": {
+    "frontendDist": "../ui/dist",
+    "devUrl": "http://localhost:5317",
+    "beforeDevCommand": "npm --prefix ../ui run dev -- --port 5317 --strictPort",
+    "beforeBuildCommand": "npm --prefix ../ui run build"
+  },
+  "app": {
+    "macOSPrivateApi": true,
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "resources": { "resources/": "resources/" }
+  }
+}

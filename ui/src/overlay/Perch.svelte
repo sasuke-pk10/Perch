@@ -9,22 +9,27 @@
   import type { Answer, Item } from '../inbox/protocol';
   import Band from './Band.svelte';
   import { emptyDraft, isStarted, type Draft } from './drafts';
+  import { provideHost, type Host } from './host';
   import type { Link } from './link';
   import { unfurl } from './motion';
   import Peek from './Peek.svelte';
   import Row from './Row.svelte';
+  import { trackShape } from './shape';
   import { chirp } from './sound';
   import './tokens.css';
   import { announcement, plumageFor } from './wording';
 
   interface Props {
     link: Link;
+    host: Host;
     theme?: 'light' | 'dark';
     look?: 'bird' | 'dot';
     speed?: number;
     volume?: number;
   }
-  let { link, theme = 'light', look = 'bird', speed: chosenSpeed = 1, volume = 0.5 }: Props = $props();
+  let { link, host, theme = 'light', look = 'bird', speed: chosenSpeed = 1, volume = 0.5 }: Props = $props();
+  // svelte-ignore state_referenced_locally
+  provideHost(host);
   const speed = $derived(prefersReducedMotion.current ? 0 : chosenSpeed);
 
   const OPEN_DELAY = 130;
@@ -41,7 +46,6 @@
   let label = $state('');
   let now = $state(Date.now());
   let root: HTMLElement;
-  let returnFocusTo: HTMLElement | undefined;
   let hoverTimer: ReturnType<typeof setTimeout> | undefined;
   let labelTimer: ReturnType<typeof setTimeout> | undefined;
   let arrivals: Item[] = [];
@@ -64,15 +68,22 @@
   onMount(() => {
     const stop = link.listen({
       message(message) {
-        const isNew = message.type === 'itemChanged' && !inbox.items.some((item) => item.id === message.item.id);
+        const known = new Set(inbox.items.map((item) => item.id));
+        const changed = message.type === 'snapshot' ? message.items : message.type === 'itemChanged' ? [message.item] : [];
         inbox = receive(inbox, message);
-        if (isNew) announce(message.item);
+        // 切れている間に届いた分は、つなぎ直した時にまとめて1回だけ知らせる。
+        const added = inOrder(changed.filter((item) => !known.has(item.id) && !item.resolvedInTerminal));
+        if (added.length > 0 && inbox.connection !== 'incompatible') announce(added);
       },
       lost: () => (inbox = disconnected(inbox)),
     });
+    const stopTracking = trackShape(root, host.shape);
+    const stopOutside = host.onClickOutside(clickOutside);
     const clock = setInterval(() => (now = Date.now()), 20_000);
     return () => {
       stop();
+      stopTracking();
+      stopOutside();
       clearInterval(clock);
       clearTimeout(hoverTimer);
       clearTimeout(labelTimer);
@@ -89,11 +100,11 @@
     if (peekItem && !peeking) peekItem = undefined;
   });
 
-  function announce(item: Item) {
+  function announce(items: Item[]) {
     now = Date.now();
-    chirp(item.kind, volume);
+    chirp(items[0]!.kind, volume);
     if (listOpen || peekItem) return;
-    arrivals = label ? [...arrivals, item] : [item];
+    arrivals = label ? [...arrivals, ...items] : items;
     label = announcement(arrivals, (entry) => sessionOf(entry)?.project ?? '');
     clearTimeout(labelTimer);
     labelTimer = setTimeout(() => (label = ''), ANNOUNCE_FOR);
@@ -112,7 +123,7 @@
     pinned = false;
     label = '';
     openItem ??= undefined;
-    releaseFocus();
+    host.returnFocus();
   }
   const writing = () => root.contains(document.activeElement) && document.activeElement instanceof HTMLTextAreaElement;
 
@@ -136,14 +147,8 @@
 
   /** 入力欄を使う時だけフォーカスを受け取り、それ以外の操作では作業中の窓から奪わない。 */
   function keepFocus(event: MouseEvent) {
-    if (!(event.target as Element).closest('textarea, .peek')) event.preventDefault();
-  }
-  function rememberFocus(event: FocusEvent) {
-    const from = event.relatedTarget;
-    if (from instanceof HTMLElement && !root.contains(from)) returnFocusTo = from;
-  }
-  function releaseFocus() {
-    if (root.contains(document.activeElement)) returnFocusTo?.focus();
+    if ((event.target as Element).closest('textarea, .peek')) host.takeFocus();
+    else event.preventDefault();
   }
 
   function answer(item: Item, content: Answer) {
@@ -154,7 +159,7 @@
     if (pendingCount > 1) pinned = true;
     if (content.type !== 'key') {
       peekItem = undefined;
-      releaseFocus();
+      host.returnFocus();
     }
   }
   function jump(item: Item) {
@@ -166,7 +171,7 @@
     peekItem = undefined;
     listOpen = true;
     pinned = true;
-    releaseFocus();
+    host.returnFocus();
   }
   function onkeydown(event: KeyboardEvent) {
     if (event.key !== 'Escape' || event.isComposing) return;
@@ -175,14 +180,14 @@
     else return;
     event.preventDefault();
   }
-  function onpointerdown(event: PointerEvent) {
-    if (!listOpen || peekItem || root.contains(event.target as Node)) return;
+  function clickOutside() {
+    if (!listOpen || peekItem) return;
     if (!Object.values(drafts).some(isStarted)) closeList();
     else pinned = false;
   }
 </script>
 
-<svelte:window {onkeydown} {onpointerdown} />
+<svelte:window {onkeydown} />
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
@@ -191,7 +196,6 @@
   style:--t={speed}
   bind:this={root}
   onmousedown={keepFocus}
-  onfocusin={rememberFocus}
 >
   {#if peeking && sessionOf(peeking)}
     <div class="stage">
@@ -227,7 +231,10 @@
                   openItem = openId === item.id ? null : item.id;
                 }}
                 onanswer={(content) => answer(item, content)}
-                onpeek={() => (peekItem = item.id)}
+                onpeek={() => {
+                  host.takeFocus();
+                  peekItem = item.id;
+                }}
                 onjump={() => jump(item)}
                 ondismiss={() => link.send({ type: 'dismiss', itemId: item.id })}
               />

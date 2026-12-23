@@ -1,6 +1,6 @@
 use std::{ffi::OsString, process::ExitCode, time::Duration};
 
-use perch_agent::{bridge, hook, wrap};
+use perch_agent::{bridge, hook, setup, wrap};
 use perch_proto::Cli;
 
 /// CLI を開き直す程度の間なら、つなぎ直さずに済ませる。
@@ -24,14 +24,23 @@ fn main() -> ExitCode {
             hook::run(cli);
             ExitCode::SUCCESS
         }
-        Some("bridge") => match bridge::run(grace()) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("perch: {error}");
-                ExitCode::FAILURE
-            }
+        Some("bridge") => finish(bridge::run(grace())),
+        Some("setup") => match args.next() {
+            Some(wake) => finish(setup::setup(wake.as_ref())),
+            None => usage(),
         },
+        Some("remove") => finish(setup::remove()),
         _ => usage(),
+    }
+}
+
+fn finish(result: std::io::Result<()>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("perch: {error}");
+            ExitCode::FAILURE
+        }
     }
 }
 
@@ -43,6 +52,8 @@ fn grace() -> Duration {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("使い方: perch wrap <コマンド> [引数...] | hook <CLI> | bridge");
+    eprintln!(
+        "使い方: perch wrap <コマンド> [引数...] | hook <CLI> | bridge | setup <合図の置き場所> | remove"
+    );
     ExitCode::from(2)
 }

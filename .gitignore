@@ -2,3 +2,5 @@
 .claude/settings.local.json
 
 /target/
+/app/gen/
+/app/resources/perch-*
