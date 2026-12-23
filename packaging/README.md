@@ -12,7 +12,7 @@ Windows 用の exe だけは GitHub Actions が作る。MSIX の作成とアッ�
    | `publisher` | Package/Identity/Publisher |
    | `publisher_name` | Package/Properties/PublisherDisplayName |
 
-2. **版を上げる。** `Cargo.toml` の `version`。Store は、前より大きい版だけを受け付ける。公式資料には先頭を 0 にできないとあるが、実際には 0.x も通る（LiltSpace が 0.3.0 で公開中）。
+2. **版を上げる。** `Cargo.toml` の `version`。Store は、前より大きい版だけを受け付ける。先頭の数字を 0 にするのは規則違反なので、1.0.0 から始める。0.x が通ってしまうことがあっても使わない。
 3. **Push して CI の合格を待ち、exe を受け取って MSIX を作る。**
 
    ```sh
