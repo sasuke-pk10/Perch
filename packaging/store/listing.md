@@ -17,8 +17,7 @@ Partner Center の画面ごとに、そのまま写せる形で置く。
 | カテゴリ | 開発者ツール（下位分類は Utilities） |
 | 個人情報を扱うか | はい（この PC の中だけで扱う。デスクトップアプリは方針の提示が必須） |
 | プライバシーポリシー | https://github.com/sasuke-pk10/Perch/blob/main/packaging/store/privacy.md |
-| Web サイト | https://github.com/sasuke-pk10/Perch |
-| サポート | https://github.com/sasuke-pk10/Perch/issues |
+| サポート・Web サイト | 書かない（任意の欄。2026-12-24 に決定） |
 | OneDrive への自動バックアップ | 許可しない（プライバシーポリシーの「この PC の中だけ」に合わせる） |
 
 ## 年齢区分
