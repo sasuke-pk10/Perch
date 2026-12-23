@@ -4,7 +4,7 @@
 
 Windows 用の exe だけは GitHub Actions が作る。MSIX の作成とアップロードは Mac で行う。
 
-1. **登録して製品名を予約する（最初の1回）。** [storedeveloper.microsoft.com](https://storedeveloper.microsoft.com) から個人の開発者として登録する。ここから入れば無料で、本人確認の書類と顔写真が要る。続いて Partner Center で「Perchlet」を予約し、「製品 ID」の画面にある3つの値を `packaging/msix/identity.json` に写す。いま入っている値は、試すための仮のもの。
+1. **登録して製品名を予約する（最初の1回）。** [storedeveloper.microsoft.com](https://storedeveloper.microsoft.com) から個人の開発者として登録する。ここから入れば無料で、本人確認の書類と顔写真が要る。続いて Partner Center で「Perchlet」を予約し、「製品 ID」の画面にある3つの値を `packaging/msix/identity.json` に写す（2026-12-24 に済み）。
 
    | identity.json | Partner Center の表示 |
    | --- | --- |
