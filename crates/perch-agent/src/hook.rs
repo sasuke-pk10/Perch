@@ -19,7 +19,7 @@ use perch_proto::Cli;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{control::Socket, wrap::SOCKET};
+use crate::{control::Socket, signal, wrap::SOCKET};
 
 const WITHIN: Duration = Duration::from_secs(2);
 
@@ -34,12 +34,16 @@ pub fn run(cli: Cli) {
 }
 
 fn notify(cli: Cli) -> io::Result<()> {
-    let Some(path) = env::var_os(SOCKET).filter(|path| !path.is_empty()) else {
-        return Ok(());
-    };
     let mut input = Vec::new();
     io::stdin().read_to_end(&mut input)?;
     let event = serde_json::from_slice(&input)?;
+    // 設定ファイルに登録した Hook は、Perch で包んでいない CLI からも呼ばれる。
+    if let Some(response) = signal::response(cli, &event) {
+        println!("{response}");
+    }
+    let Some(path) = env::var_os(SOCKET).filter(|path| !path.is_empty()) else {
+        return Ok(());
+    };
     let mut stream = UnixStream::connect(path)?;
     stream.set_write_timeout(Some(WITHIN))?;
     stream.write_all(&serde_json::to_vec(&Notice { cli, event })?)?;

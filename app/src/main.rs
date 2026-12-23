@@ -16,7 +16,7 @@ use perch_platform::{
     desktop::{self, Anchor, Rect, Window},
     hub::{Hub, ToUi},
     link::{self, Link},
-    wsl::{Distribution, Wsl},
+    wsl::{Distribution, HookChange, Wsl},
 };
 use perch_proto::{AgentMessage, UiMessage};
 use settings::{Settings, Store};
@@ -157,6 +157,18 @@ fn is_installed(wsl: State<'_, Wsl>, name: String) -> Result<bool, String> {
 }
 
 #[tauri::command(async)]
+fn hook_change(wsl: State<'_, Wsl>, name: String, cli: String) -> Result<HookChange, String> {
+    wsl.hook_change(&name, &cli)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+fn set_hooks(wsl: State<'_, Wsl>, name: String, cli: String, on: bool) -> Result<(), String> {
+    wsl.set_hooks(&name, &cli, on)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
 fn install(wsl: State<'_, Wsl>, link: State<'_, Link>, name: String) -> Result<(), String> {
     wsl.install(&name).map_err(|error| error.to_string())?;
     link.connect(&name);
@@ -203,6 +215,8 @@ fn main() {
             is_installed,
             install,
             remove,
+            hook_change,
+            set_hooks,
         ])
         .setup(|app| {
             let handle = app.handle().clone();

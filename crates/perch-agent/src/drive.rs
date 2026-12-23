@@ -12,6 +12,7 @@ use perch_proto::{
 
 use crate::{
     control::{Refusal, Reply},
+    dialog,
     inject::{self, Step},
     menu::{Menu, region, squeeze},
     screen::Snapshot,
@@ -41,7 +42,10 @@ pub fn answer(
     match (&item.detail, answer) {
         (_, Answer::Key { key }) => hand.key(item, *key),
         (ItemDetail::Question { questions }, Answer::Selections { selections }) => {
-            hand.questions(questions, selections)
+            match (cli, &questions[..], &selections[..]) {
+                (Cli::Codex, [question], [selection]) => hand.codex_question(question, selection),
+                _ => hand.questions(questions, selections),
+            }
         }
         (ItemDetail::Approval { .. }, Answer::Decision { approve, feedback }) => {
             hand.approval(cli, item, *approve, feedback.as_deref())
@@ -195,6 +199,9 @@ impl Hand<'_> {
         feedback: Option<&str>,
     ) -> Pressed {
         let menu = self.shown(cli, item)?;
+        if !approve && cli == Cli::Codex {
+            return self.codex_refusal(&menu, feedback);
+        }
         if approve {
             return match approve_once(cli, &menu) {
                 Some(position) => self.digit(position),
@@ -220,6 +227,62 @@ impl Hand<'_> {
                 .then_some(())
         })?;
         self.fill(position, feedback)
+    }
+
+    /// 拒否すると Codex は止まって入力を待つので、理由は次の指示として送る。
+    fn codex_refusal(&mut self, menu: &Menu, feedback: Option<&str>) -> Pressed {
+        let Some(position) = menu.position(dialog::is_codex_no) else {
+            return self.give_up();
+        };
+        self.digit(position)?;
+        let Some(feedback) = feedback.filter(|text| !text.trim().is_empty()) else {
+            return Ok(());
+        };
+        self.wait_for(|seen| Menu::read(&seen.rows).is_none())?;
+        self.text(feedback)
+    }
+
+    /// Codex の自由記述は、選択肢に添えるメモとして書く。
+    fn codex_question(&mut self, question: &Question, selection: &Selection) -> Pressed {
+        let menu =
+            self.expect(|rows, menu| shows_question(rows, menu, question).then(|| menu.clone()))?;
+        let chosen = match selection.option_indexes[..] {
+            [index] => Some(index as usize),
+            [] => menu.position(|label| dialog::codex_label(label) == "None of the above"),
+            _ => None,
+        };
+        let Some(chosen) = chosen.filter(|index| *index < menu.choices.len()) else {
+            return self.give_up();
+        };
+        let Some(text) = selection
+            .text
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())
+        else {
+            return self.digit(chosen);
+        };
+        let from = menu.cursor.unwrap_or(0);
+        let arrow: &[u8] = if from < chosen { b"\x1b[B" } else { b"\x1b[A" };
+        for _ in 0..from.abs_diff(chosen) {
+            self.press(arrow)?;
+        }
+        self.expect(|_, menu| (menu.cursor == Some(chosen)).then_some(()))?;
+        self.press(b"\t")?;
+        self.wait_for(|seen| squeeze(&seen.rows.concat()).contains("esctoclearnotes"))?;
+        self.paste(text, false)?;
+        self.wait_for(|seen| is_typed(seen, text))?;
+        self.enter()
+    }
+
+    fn wait_for(&mut self, wanted: impl Fn(&Snapshot) -> bool) -> Pressed {
+        let until = Instant::now() + SCREEN_WITHIN;
+        while !self.console.look().is_some_and(|seen| wanted(&seen)) {
+            if Instant::now() >= until {
+                return self.give_up();
+            }
+            thread::sleep(LOOK_EVERY);
+        }
+        Ok(())
     }
 
     fn plan(&mut self, cli: Cli, item: &Item, approve: bool, feedback: Option<&str>) -> Pressed {
@@ -388,7 +451,8 @@ fn submit(menu: &Menu) -> Option<usize> {
 fn approve_once(cli: Cli, menu: &Menu) -> Option<usize> {
     match cli {
         Cli::Claude => menu.position(|label| label == "Yes"),
-        Cli::Antigravity | Cli::Codex | Cli::Kiro => None,
+        Cli::Codex => menu.position(dialog::is_codex_yes),
+        Cli::Antigravity | Cli::Kiro => None,
     }
 }
 

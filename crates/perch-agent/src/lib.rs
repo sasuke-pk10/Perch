@@ -3,12 +3,14 @@
 
 pub mod bridge;
 pub mod control;
+pub mod dialog;
 pub mod drive;
 pub mod hook;
 pub mod inject;
 pub mod input;
 pub mod menu;
 pub mod pty;
+pub mod register;
 pub mod relay;
 pub mod screen;
 pub mod session;

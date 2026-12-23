@@ -5,11 +5,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use perch_proto::Cli;
+
+use crate::register;
+
 const MARK: &str = "# Perch";
-const PLACE: &str = ".local/share/perch";
+pub const PLACE: &str = ".local/share/perch";
 const COMMANDS: [&str; 4] = ["claude", "agy", "codex", "kiro-cli"];
 
-struct Home(PathBuf);
+pub struct Home(pub PathBuf);
 
 /// `wake` は、CLI が起動したことを Perch へ知らせるファイルの置き場所。
 pub fn setup(wake: &Path) -> io::Result<()> {
@@ -50,8 +54,12 @@ pub fn remove() -> io::Result<()> {
             write_through(&rc, &rest)?;
         }
     }
+    // 読めない設定が1つあっても、ほかは取り除いてから知らせる。
+    let hooks = [Cli::Antigravity, Cli::Kiro]
+        .map(|cli| register::removing(cli, &home.0).and_then(|change| change.apply()));
     ignore_missing(fs::remove_file(home.fish_file()))?;
-    ignore_missing(fs::remove_dir_all(home.place()))
+    ignore_missing(fs::remove_dir_all(home.place()))?;
+    hooks.into_iter().collect()
 }
 
 /// CLI の起動を止めないよう、置けなくても何も言わない。
@@ -70,7 +78,7 @@ pub fn wake() {
 }
 
 impl Home {
-    fn find() -> io::Result<Self> {
+    pub fn find() -> io::Result<Self> {
         env::var_os("HOME")
             .filter(|home| !home.is_empty())
             .map(|home| Self(home.into()))
@@ -95,7 +103,7 @@ impl Home {
 }
 
 /// 設定ファイルがリンクで管理されていても壊さないよう、置き換えずに中身を書く。
-fn write_through(path: &Path, text: &str) -> io::Result<()> {
+pub fn write_through(path: &Path, text: &str) -> io::Result<()> {
     let backup = path.with_extension("perch-backup");
     fs::copy(path, &backup)?;
     fs::write(path, text)?;

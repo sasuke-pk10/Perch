@@ -14,7 +14,11 @@ use perch_proto::{
     SessionActivity,
 };
 
-use crate::signal::{self, Ask, Signal};
+use crate::{
+    dialog::Dialog,
+    menu::squeeze,
+    signal::{self, Ask, Signal},
+};
 
 /// 端末で答えたことが Peek の利用者にも伝わるよう、すぐには消さない。
 const SHOW_RESOLVED: Duration = Duration::from_secs(4);
@@ -38,8 +42,14 @@ struct State {
     visible: bool,
     items: Vec<Tracked>,
     listeners: Vec<Sender<AgentMessage>>,
+    /// 画面に出れば質問になる、Hook からの予告。
+    expected: Vec<Ask>,
+    /// 描きかけを読まないよう、続けて2度同じものを見てから積む。
+    glimpsed: Option<Dialog>,
     prompts: u64,
     created: u64,
+    /// 届いた知らせの数。
+    heard: u64,
 }
 
 #[derive(Clone)]
@@ -71,8 +81,11 @@ impl Tracker {
                     visible,
                     items: Vec::new(),
                     listeners: Vec::new(),
+                    expected: Vec::new(),
+                    glimpsed: None,
                     prompts: 0,
                     created: 0,
+                    heard: 0,
                 }),
                 Condvar::new(),
             )),
@@ -101,9 +114,11 @@ impl Tracker {
     }
 
     pub fn submitted(&self) {
-        self.lock().tell(&AgentMessage::Submitted {
+        let mut state = self.lock();
+        state.tell(&AgentMessage::Submitted {
             session_id: self.id.clone(),
         });
+        state.stop_waiting();
     }
 
     /// 新しく積んだ項目の ID を返す。
@@ -111,12 +126,15 @@ impl Tracker {
         let mut state = self.lock();
         state.show();
         let mut added = None;
+        state.heard += 1;
         match signal {
             Signal::Started => {
+                state.expected.clear();
                 state.settle(|_| true);
                 state.set_activity(SessionActivity::Idle);
             }
             Signal::Prompted => {
+                state.expected.clear();
                 state.prompts += 1;
                 state.settle(|_| true);
                 state.set_activity(SessionActivity::Working);
@@ -132,12 +150,15 @@ impl Tracker {
                 added = Some(state.add(&self.id, detail, summary, body, Some(key)));
                 state.set_activity(SessionActivity::Waiting);
             }
+            Signal::MayAsk(ask) => state.expected.push(ask),
             Signal::ToolRan { key } => {
+                state.expected.retain(|ask| ask.key != key);
                 let mut first = true;
                 state.settle(|kept| kept.key.as_ref() == Some(&key) && std::mem::take(&mut first));
                 state.resume();
             }
             Signal::Finished { message } => {
+                state.expected.clear();
                 state.settle(|_| true);
                 added = Some(state.add_result(&self.id, ItemDetail::Done, message, "完了しました"));
                 state.set_activity(SessionActivity::Idle);
@@ -152,6 +173,9 @@ impl Tracker {
                 ));
                 state.set_activity(SessionActivity::Failed);
             }
+            // 積むのは、画面を写し取った `call` に任せる。
+            Signal::Waits { .. } => {}
+            Signal::Resumed => state.stop_waiting(),
             Signal::Interrupted => {
                 state.settle(|kept| is_dialog(&kept.item));
                 state.set_activity(SessionActivity::Idle);
@@ -245,6 +269,58 @@ impl Tracker {
                 .any(|kept| kept.remove_at.is_some() || (is_dialog(&kept.item) && !kept.settled))
         };
         drop(self.shared.1.wait_while(self.lock(), idle));
+    }
+
+    pub fn heard(&self) -> u64 {
+        self.lock().heard
+    }
+
+    /// `before` の後に何の知らせも届かなければ、まだ利用者を待っているものとして積む。
+    pub fn call(&self, before: u64, summary: &str, rows: Vec<String>) {
+        let mut state = self.lock();
+        if state.heard != before || state.items.iter().any(|kept| !kept.settled) {
+            return;
+        }
+        state.show();
+        state.add(
+            &self.id,
+            ItemDetail::Waiting,
+            signal::first_line(summary)
+                .unwrap_or("入力を待っているようです")
+                .to_owned(),
+            Some(Body::Screen { rows }),
+            None,
+        );
+        state.set_activity(SessionActivity::Waiting);
+        self.shared.1.notify_all();
+    }
+
+    /// 画面だけで分かったダイアログを、まだなければ積む。
+    pub fn show_dialog(&self, dialog: Option<Dialog>, is_shown: impl Fn(&Item) -> bool) {
+        let mut state = self.lock();
+        let known = state
+            .items
+            .iter()
+            .any(|kept| is_dialog(&kept.item) && !kept.settled && is_shown(&kept.item));
+        let again = dialog.is_some() && state.glimpsed == dialog;
+        state.glimpsed.clone_from(&dialog);
+        let Some(dialog) = dialog.filter(|_| again && !known) else {
+            return;
+        };
+        let expected = state
+            .expected
+            .iter()
+            .position(|ask| is_same(&ask.detail, &dialog.detail))
+            .map(|at| state.expected.remove(at));
+        // 画面では長いコマンドが省かれるので、全文は Hook のものを使う。
+        let (detail, key) = match expected {
+            Some(ask) => (ask.detail, Some(ask.key)),
+            None => (dialog.detail, None),
+        };
+        state.show();
+        state.add(&self.id, detail, dialog.summary, None, key);
+        state.set_activity(SessionActivity::Waiting);
+        self.shared.1.notify_all();
     }
 
     /// 画面から消えた選択肢を、端末で答えたものとして片付ける。
@@ -378,6 +454,12 @@ impl State {
         }
     }
 
+    /// 推定で出した入力待ちを片付ける。
+    fn stop_waiting(&mut self) {
+        self.settle(|kept| kept.item.detail == ItemDetail::Waiting);
+        self.resume();
+    }
+
     /// 答えた後、ほかに待たせているものがなければ動いている状態へ戻す。
     fn resume(&mut self) {
         let waiting = self
@@ -402,6 +484,17 @@ impl State {
             let session = session.clone();
             self.tell(&AgentMessage::SessionChanged { session });
         }
+    }
+}
+
+/// 画面のコマンドは折り返しや省略があるので、書き出しで比べる。
+fn is_same(expected: &ItemDetail, seen: &ItemDetail) -> bool {
+    match (expected, seen) {
+        (ItemDetail::Approval { command, .. }, ItemDetail::Approval { command: shown, .. }) => {
+            let start = |text: &str| squeeze(text).chars().take(24).collect::<String>();
+            start(command) == start(shown)
+        }
+        _ => false,
     }
 }
 

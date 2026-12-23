@@ -6,10 +6,10 @@ use std::{
     io::{self, Read},
     os::unix::process::CommandExt,
     path::Path,
-    process::{Command, ExitCode},
+    process::{Command, ExitCode, Stdio},
     sync::mpsc::{self, Receiver},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use perch_proto::{Body, Cli};
@@ -29,6 +29,11 @@ use crate::{
 
 pub const SESSION_ID: &str = "PERCH_SESSION_ID";
 pub const SOCKET: &str = "PERCH_SOCKET";
+
+/// 起動時に Hook を渡して動くことを確かめた、最も古い版。
+const CODEX_WITH_HOOKS: (u32, u32) = (0, 163);
+const DRAWN_WITHIN: Duration = Duration::from_millis(700);
+const VERSION_WITHIN: Duration = Duration::from_secs(2);
 
 pub fn run(command: &[OsString]) -> ExitCode {
     if !should_wrap(command) {
@@ -70,16 +75,63 @@ fn is_headless(command: &[OsString]) -> bool {
         .any(|arg| flags.iter().any(|flag| arg == flag))
 }
 
-/// Claude Code には、設定ファイルを変えずに起動時の引数で Hook を渡す。
-/// 利用者自身の `--settings` を読めなければ、そちらを優先して Hook はあきらめる。
+/// 設定ファイルを変えずに、起動時の引数で Hook を渡す。2つ目の値は、最初の Hook を待つか。
+/// Claude Code で利用者自身の `--settings` を読めなければ、そちらを優先して Hook はあきらめる。
 fn with_hooks(command: &[OsString], cli: Option<Cli>) -> (Vec<OsString>, bool) {
-    let hooked = (cli == Some(Cli::Claude))
-        .then(|| claude_with_hooks(command))
-        .flatten();
-    match hooked {
-        Some(hooked) => (hooked, true),
-        None => (command.to_vec(), false),
+    let hooked = match cli {
+        Some(Cli::Claude) => claude_with_hooks(command).map(|command| (command, true)),
+        // 利用者が認めるまで Hook は動かないので、待たずに現す。
+        Some(Cli::Codex) => codex_with_hooks(command).map(|command| (command, false)),
+        _ => None,
+    };
+    hooked.unwrap_or_else(|| (command.to_vec(), false))
+}
+
+/// 利用者の `-c` が後に来るので、同じ項目なら利用者の指定が勝つ。
+fn codex_with_hooks(command: &[OsString]) -> Option<Vec<OsString>> {
+    if !knows_codex_hooks(&command[0]) {
+        return None;
     }
+    let program = std::env::current_exe().ok()?;
+    let mut hooked = vec![command[0].clone()];
+    for value in signal::codex_overrides(program.to_str()?) {
+        hooked.extend(["-c".into(), value.into()]);
+    }
+    hooked.extend_from_slice(&command[1..]);
+    Some(hooked)
+}
+
+/// Hook の形が違う古い版に渡すと起動できなくなりうるので、確かめた版からだけ渡す。
+fn knows_codex_hooks(program: &OsString) -> bool {
+    let Ok(mut child) = Command::new(program)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let until = Instant::now() + VERSION_WITHIN;
+    while !matches!(child.try_wait(), Ok(Some(_))) {
+        if Instant::now() >= until {
+            let _ = child.kill();
+            let _ = child.wait();
+            return false;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let mut output = String::new();
+    child
+        .stdout
+        .take()
+        .is_some_and(|mut stdout| stdout.read_to_string(&mut output).is_ok())
+        && codex_version(&output).is_some_and(|version| version >= CODEX_WITH_HOOKS)
+}
+
+fn codex_version(output: &str) -> Option<(u32, u32)> {
+    let mut parts = output.split_whitespace().last()?.split('.');
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
 }
 
 fn claude_with_hooks(command: &[OsString]) -> Option<Vec<OsString>> {
@@ -133,7 +185,7 @@ fn merge_hooks(mut own: Value, ours: &Value) -> Option<Value> {
     Some(own)
 }
 
-fn hear(tracker: &Tracker, notices: &Receiver<Notice>) {
+fn hear(tracker: &Tracker, screen: &Screen, notices: &Receiver<Notice>) {
     for Notice { cli, event } in notices {
         // エージェントが別の CLI を呼び出した時の知らせは、このセッションのものではない。
         if tracker.cli() != Some(cli) {
@@ -146,7 +198,27 @@ fn hear(tracker: &Tracker, notices: &Receiver<Notice>) {
             Signal::Asked(ask) => ask.transcript.clone(),
             _ => None,
         };
-        if let Some((item, path)) = tracker.apply(signal).zip(transcript) {
+        let waits = match &signal {
+            Signal::Waits { summary } => Some(summary.clone()),
+            _ => None,
+        };
+        let is_silent =
+            matches!(&signal, Signal::Finished { message } if message.trim().is_empty());
+        let added = tracker.apply(signal);
+        if let Some(summary) = waits {
+            let (tracker, screen, before) = (tracker.clone(), screen.clone(), tracker.heard());
+            let _ = thread::Builder::new().spawn(move || {
+                // 自動で認められるものを知らせず、質問を描き終えた画面を写す。
+                thread::sleep(DRAWN_WITHIN);
+                if let Some(seen) = screen.snapshot() {
+                    tracker.call(before, &summary, seen.rows);
+                }
+            });
+        }
+        if is_silent && let Some((item, seen)) = added.as_ref().zip(screen.snapshot()) {
+            tracker.set_body(item, Body::Screen { rows: seen.rows });
+        }
+        if let Some((item, path)) = added.zip(transcript) {
             let tracker = tracker.clone();
             let _ = thread::Builder::new().spawn(move || add_words(&tracker, &item, &path));
         }
@@ -192,7 +264,7 @@ fn start(command: &[OsString]) -> io::Result<Session> {
     let size = pty::size_of(1).unwrap_or(Size { rows: 24, cols: 80 });
     let settings = pty::settings_of(0)?;
     let id = new_id()?;
-    let screen = Screen::start(size)?;
+    let (screen, rings) = Screen::start(size)?;
     let cli = cli_of(command);
     let cwd = std::env::current_dir()?;
     let (command, hooked) = with_hooks(command, cli);
@@ -200,12 +272,13 @@ fn start(command: &[OsString]) -> io::Result<Session> {
     let dir = control::runtime_dir()?;
     let (notices, received) = mpsc::channel();
     let hook_socket = hook::listen(dir.join(format!("{id}.hook")), notices)?;
-    let hearer = tracker.clone();
-    thread::Builder::new().spawn(move || hear(&hearer, &received))?;
+    let (hearer, seen) = (tracker.clone(), screen.clone());
+    thread::Builder::new().spawn(move || hear(&hearer, &seen, &received))?;
     let env_socket = hook_socket.path.clone();
     let (socket, inbox) = control::serve(
         dir.join(format!("{id}.sock")),
         screen.clone(),
+        rings,
         tracker.clone(),
     )?;
     if cli.is_some() {
@@ -289,6 +362,14 @@ mod tests {
                 1
             );
         }
+    }
+
+    #[test]
+    fn 確かめた版からだけ_codex_に_hook_を渡す() {
+        assert_eq!(codex_version("codex-cli 0.163.0\n"), Some((0, 163)));
+        assert!(codex_version("codex-cli 0.99.1").unwrap() < CODEX_WITH_HOOKS);
+        assert!(codex_version("codex-cli 1.0.0-alpha.1").unwrap() > CODEX_WITH_HOOKS);
+        assert_eq!(codex_version("codex"), None);
     }
 
     #[test]

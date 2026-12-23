@@ -2,7 +2,7 @@
   import Bird from '../overlay/Bird.svelte';
   import { chirp } from '../overlay/sound';
   import '../overlay/tokens.css';
-  import { app, type Distribution, type Settings } from './app';
+  import { addedLines, app, type Distribution, type HookChange, type Settings } from './app';
 
   let { first }: { first: Settings } = $props();
   // svelte-ignore state_referenced_locally
@@ -12,6 +12,9 @@
   let busy = $state('');
   let note = $state<Record<string, string>>({});
   let problem = $state('');
+  let hooks = $state<Record<string, HookChange>>({});
+  let opened = $state('');
+  const callers = [['antigravity', 'Antigravity'], ['kiro', 'Kiro']] as const;
 
   const dark = matchMedia('(prefers-color-scheme: dark)');
   let theme = $state(dark.matches ? 'dark' : 'light');
@@ -37,6 +40,28 @@
   }
   async function check(name: string) {
     installed[name] = await app.isInstalled(name);
+    if (installed[name]) await Promise.all(callers.map(([cli]) => readHooks(name, cli)));
+  }
+  async function readHooks(name: string, cli: string) {
+    try {
+      hooks[`${name}/${cli}`] = await app.hookChange(name, cli);
+    } catch (error) {
+      note[`${name}/${cli}`] = `設定ファイルを確かめられませんでした。${error}`;
+    }
+  }
+  async function setHooks(name: string, cli: string, on: boolean) {
+    const key = `${name}/${cli}`;
+    busy = key;
+    note[key] = '';
+    try {
+      await app.setHooks(name, cli, on);
+      opened = '';
+      note[key] = on ? '登録しました。次に起動した時から届きます。' : '登録を取り消しました。';
+    } catch (error) {
+      note[key] = `変更できませんでした。${error}`;
+    }
+    await readHooks(name, cli);
+    busy = '';
   }
   async function change(name: string, action: 'install' | 'remove') {
     busy = name;
@@ -44,6 +69,7 @@
     try {
       await app[action](name);
       installed[name] = action === 'install';
+      if (installed[name]) await Promise.all(callers.map(([cli]) => readHooks(name, cli)));
       note[name] =
         action === 'install'
           ? '入れました。新しく開いたターミナルから、いつものコマンドで使えます。'
@@ -61,7 +87,8 @@
     <h1>WSL とつなぐ</h1>
     <p>
       WSL のホームに Perch を1つ置き、シェルの設定に1行足します。claude、agy、codex、kiro-cli
-      を、いつもの名前のまま Perch が見守れるようになります。
+      を、いつもの名前のまま Perch が見守れるようになります。Codex は、次に起動した時に Hook の確認画面を出します。
+      そこで Perch の分を認めると、完了も届きます。
     </p>
     {#each distributions ?? [] as { name, running } (name)}
       <div class="row">
@@ -77,6 +104,34 @@
         </button>
         {#if note[name]}<p class="note" role="status">{note[name]}</p>{/if}
       </div>
+      {#if installed[name]}
+        {#each callers as [cli, label] (cli)}
+          {const key = $derived(`${name}/${cli}`)}
+          {const change = $derived(hooks[key])}
+          {const on = $derived(change !== undefined && change.before === change.after)}
+          <div class="row caller">
+            <div>
+              {label}
+              <span class="soft">{on ? '質問と完了を知らせます' : '音で呼ばれた時だけ気づきます'}</span>
+            </div>
+            {#if on}
+              <button class="link" disabled={busy !== ''} onclick={() => setHooks(name, cli, false)}>登録を取り消す</button>
+            {:else if change}
+              <button class="act" aria-expanded={opened === key} disabled={busy !== ''} onclick={() => (opened = opened === key ? '' : key)}>
+                質問と完了も知らせる
+              </button>
+            {/if}
+            {#if opened === key && change}
+              <div class="review">
+                <p>{change.before === null ? '次のファイルを作ります。' : '次のファイルに書き足します。元の内容は変えません。'}<br /><code>{change.path}</code></p>
+                <pre>{addedLines(change).join('\n')}</pre>
+                <button class="act main" disabled={busy !== ''} onclick={() => setHooks(name, cli, true)}>この内容で登録する</button>
+              </div>
+            {/if}
+            {#if note[key]}<p class="note" role="status">{note[key]}</p>{/if}
+          </div>
+        {/each}
+      {/if}
     {:else}
       <p class="soft">{distributions ? 'WSL が見つかりません。WSL を入れてから、この画面を開き直してください。' : '調べています…'}</p>
     {/each}
@@ -173,6 +228,24 @@
     margin: 0;
     color: var(--ink);
     overflow-wrap: anywhere;
+  }
+  .caller {
+    padding: 4px 0 4px 16px;
+  }
+  .row > .review {
+    flex-basis: 100%;
+  }
+  .review p {
+    margin: 4px 0 8px;
+  }
+  .review pre {
+    max-height: 220px;
+    margin: 0 0 10px;
+    padding: 10px 12px;
+    overflow: auto;
+    font-size: 12px;
+    background: var(--sky);
+    border-radius: 6px;
   }
   .looks label {
     display: flex;

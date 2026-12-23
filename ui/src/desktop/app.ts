@@ -25,6 +25,12 @@ export interface Distribution {
   running: boolean;
 }
 
+export interface HookChange {
+  path: string;
+  before: string | null;
+  after: string | null;
+}
+
 export const app = {
   settings: () => invoke<Settings>('settings'),
   saveSettings: (next: Settings) => invoke<void>('save_settings', { next }),
@@ -35,9 +41,22 @@ export const app = {
   isInstalled: (name: string) => invoke<boolean>('is_installed', { name }),
   install: (name: string) => invoke<void>('install', { name }),
   remove: (name: string) => invoke<void>('remove', { name }),
+  hookChange: (name: string, cli: string) => invoke<HookChange>('hook_change', { name, cli }),
+  setHooks: (name: string, cli: string, on: boolean) => invoke<void>('set_hooks', { name, cli, on }),
 };
 
 type ToUi = { type: 'message'; message: AgentMessage } | { type: 'lost' };
+
+/** 書き足される行。元からある行は、数を合わせて除く。 */
+export function addedLines({ before, after }: HookChange): string[] {
+  const known = (before ?? '').split('\n');
+  return (after ?? '').split('\n').filter((line) => {
+    const at = known.indexOf(line);
+    if (at < 0) return line.trim() !== '';
+    known.splice(at, 1);
+    return false;
+  });
+}
 
 /** 名前を付けたフォルダーのうち、一番近いものを使う。 */
 export function nameProject(session: Session, projects: ProjectName[]): Session {

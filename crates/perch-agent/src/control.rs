@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        mpsc::{self, Sender},
+        mpsc::{self, Receiver, Sender},
     },
     thread,
     time::{Duration, Instant},
@@ -22,6 +22,7 @@ use perch_proto::{Answer, Cli, DeliveryOutcome, Item, TerminalKey, UiMessage};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    dialog,
     drive::{self, Console},
     inject::{self, Step},
     relay::{Inbox, Injection, Outcome},
@@ -34,6 +35,8 @@ const WRITE_BY: Duration = Duration::from_secs(4);
 const ANSWER_WITHIN: Duration = Duration::from_secs(5);
 const ARRIVES_WITHIN: Duration = Duration::from_secs(4);
 const LOOK_EVERY: Duration = Duration::from_millis(250);
+/// 音が鳴ってから、完了や質問の知らせが届くまでの猶予。
+const REASON_WITHIN: Duration = Duration::from_millis(1500);
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -98,7 +101,12 @@ impl Drop for Socket {
     }
 }
 
-pub fn serve(path: PathBuf, screen: Screen, tracker: Tracker) -> io::Result<(Socket, Inbox)> {
+pub fn serve(
+    path: PathBuf,
+    screen: Screen,
+    rings: Receiver<()>,
+    tracker: Tracker,
+) -> io::Result<(Socket, Inbox)> {
     let listener = UnixListener::bind(&path)?;
     let socket = Socket { path };
     fs::set_permissions(&socket.path, fs::Permissions::from_mode(0o600))?;
@@ -115,6 +123,8 @@ pub fn serve(path: PathBuf, screen: Screen, tracker: Tracker) -> io::Result<(Soc
     };
     let watcher = service.clone();
     thread::Builder::new().spawn(move || watcher.watch_dialogs())?;
+    let ears = service.clone();
+    thread::Builder::new().spawn(move || ears.hear_rings(&rings))?;
     thread::Builder::new().spawn(move || {
         for stream in listener.incoming().flatten() {
             let service = service.clone();
@@ -236,14 +246,39 @@ impl Service {
         let Some(cli) = self.tracker.cli() else {
             return;
         };
+        // 質問を Hook で知らせてくれない CLI は、画面を見続ける。
+        let by_screen = cli == Cli::Codex;
         loop {
-            self.tracker.wait_until_needed();
+            if !by_screen {
+                self.tracker.wait_until_needed();
+            }
             if let Some(seen) = self.screen.snapshot() {
+                if by_screen {
+                    self.tracker.show_dialog(dialog::codex(&seen.rows), |item| {
+                        drive::is_shown(cli, item, &seen.rows)
+                    });
+                }
                 self.tracker.look(Instant::now(), |item| {
                     drive::is_shown(cli, item, &seen.rows)
                 });
             }
             thread::sleep(LOOK_EVERY);
+        }
+    }
+
+    fn hear_rings(&self, rings: &Receiver<()>) {
+        // Claude Code は、待ちも完了も Hook で分かる。
+        let deaf = matches!(self.tracker.cli(), None | Some(Cli::Claude));
+        while rings.recv().is_ok() {
+            if deaf {
+                continue;
+            }
+            let before = self.tracker.heard();
+            thread::sleep(REASON_WITHIN);
+            while rings.try_recv().is_ok() {}
+            if let Some(seen) = self.screen.snapshot() {
+                self.tracker.call(before, "", seen.rows);
+            }
         }
     }
 

@@ -12,6 +12,8 @@ pub enum Signal {
     /// CLI が利用者の入力を受け取り、動き始めた。
     Prompted,
     Asked(Ask),
+    /// 質問が出るかもしれない。自動で審査される時もあるので、画面に出るまで知らせない。
+    MayAsk(Ask),
     /// 質問や承認の結果が出て、ツールが動いた。
     ToolRan {
         key: String,
@@ -23,6 +25,12 @@ pub enum Signal {
         message: String,
     },
     Interrupted,
+    /// 利用者を待っているが、答え方は画面を見ないと分からない。
+    Waits {
+        summary: String,
+    },
+    /// 利用者を待っていたとしても、もう先へ進んだ。
+    Resumed,
 }
 
 #[derive(Debug, PartialEq)]
@@ -39,8 +47,18 @@ pub struct Ask {
 pub fn read(cli: Cli, event: &Value) -> Option<Signal> {
     match cli {
         Cli::Claude => claude(event),
-        Cli::Antigravity | Cli::Codex | Cli::Kiro => None,
+        Cli::Codex => codex(event),
+        Cli::Antigravity => antigravity(event),
+        Cli::Kiro => kiro(event),
     }
+}
+
+/// Hook の標準出力へ返すもの。どれも CLI の判断を変えない。
+pub fn response(cli: Cli, event: &Value) -> Option<Value> {
+    (cli == Cli::Antigravity).then(|| match text(event, "hookEventName").as_str() {
+        "Stop" => json!({ "decision": "stop" }),
+        _ => json!({}),
+    })
 }
 
 /// `--settings` で渡す Hook。利用者の設定ファイルは変えない。
@@ -89,6 +107,73 @@ fn claude(event: &Value) -> Option<Signal> {
         _ => return None,
     })
 }
+
+fn antigravity(event: &Value) -> Option<Signal> {
+    // 手伝いの会話の動きは、利用者への知らせにしない。
+    let root = text(event, "rootConversationId");
+    if !root.is_empty() && root != text(event, "conversationId") {
+        return None;
+    }
+    Some(match text(event, "hookEventName").as_str() {
+        "SessionStart" => Signal::Started,
+        "PreToolUse" => Signal::Waits {
+            summary: text(&event["toolCall"]["args"]["questions"][0], "question"),
+        },
+        "PreInvocation" if event["invocationNum"] == 0 => Signal::Prompted,
+        "PreInvocation" | "PostToolUse" => Signal::Resumed,
+        "Stop" if event["fullyIdle"] == false => return None,
+        "Stop" => match text(event, "terminationReason").as_str() {
+            "ERROR" => Signal::Failed {
+                message: text(event, "error"),
+            },
+            "USER_CANCELED" => Signal::Interrupted,
+            // 本文は渡されず、会話記録は読まない方針なので、画面の写しで補う。
+            _ => Signal::Finished {
+                message: String::new(),
+            },
+        },
+        _ => return None,
+    })
+}
+
+fn kiro(event: &Value) -> Option<Signal> {
+    Some(match text(event, "hook_event_name").as_str() {
+        "PermissionRequest" => Signal::Waits {
+            summary: ask(event).summary,
+        },
+        "PostToolUse" => Signal::Resumed,
+        "SessionStart" | "UserPromptSubmit" | "Stop" => return claude(event),
+        _ => return None,
+    })
+}
+
+fn codex(event: &Value) -> Option<Signal> {
+    Some(match text(event, "hook_event_name").as_str() {
+        "PermissionRequest" => Signal::MayAsk(ask(event)),
+        "SessionStart" | "UserPromptSubmit" | "PostToolUse" | "Stop" => return claude(event),
+        _ => return None,
+    })
+}
+
+/// 起動時の `-c` で渡す Hook。初回に Codex 自身の確認画面で利用者が認めるまで動かない。
+/// 認めたものと同じだと見分けられるよう、内容は起動のたびに変えない。
+pub fn codex_overrides(program: &str) -> Vec<String> {
+    let command = json!(format!("{} hook codex", shell_quote(program)));
+    CODEX_EVENTS
+        .iter()
+        .map(|event| {
+            format!("hooks.{event}=[{{hooks=[{{type=\"command\",command={command},timeout=5}}]}}]")
+        })
+        .collect()
+}
+
+const CODEX_EVENTS: [&str; 5] = [
+    "SessionStart",
+    "UserPromptSubmit",
+    "PermissionRequest",
+    "PostToolUse",
+    "Stop",
+];
 
 fn ask(event: &Value) -> Ask {
     let tool = text(event, "tool_name");
@@ -180,7 +265,7 @@ fn text(value: &Value, field: &str) -> String {
     value[field].as_str().unwrap_or_default().to_owned()
 }
 
-fn shell_quote(text: &str) -> String {
+pub fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
@@ -244,6 +329,36 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn antigravity_は_親の会話が終わった時だけ完了にする() {
+        let stop = |fields: Value| {
+            let mut event = json!({ "hookEventName": "Stop", "conversationId": "a", "rootConversationId": "a",
+                "terminationReason": "NO_TOOL_CALL", "fullyIdle": true });
+            for (name, value) in fields.as_object().unwrap() {
+                event[name] = value.clone();
+            }
+            read(Cli::Antigravity, &event)
+        };
+        assert_eq!(
+            stop(json!({})),
+            Some(Signal::Finished {
+                message: String::new()
+            })
+        );
+        assert_eq!(stop(json!({ "rootConversationId": "b" })), None);
+        assert_eq!(stop(json!({ "fullyIdle": false })), None);
+        assert_eq!(
+            stop(json!({ "terminationReason": "USER_CANCELED" })),
+            Some(Signal::Interrupted)
+        );
+        assert_eq!(
+            stop(json!({ "terminationReason": "ERROR", "error": "上限" })),
+            Some(Signal::Failed {
+                message: "上限".into()
+            })
+        );
     }
 
     #[test]

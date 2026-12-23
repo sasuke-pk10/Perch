@@ -6,7 +6,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, Sender, SyncSender, TrySendError},
+        mpsc::{self, Receiver, Sender, SyncSender, TrySendError},
     },
     thread,
     time::Duration,
@@ -41,6 +41,15 @@ pub struct Size {
     pub cols: u16,
 }
 
+/// 利用者を呼ぶ音。OSC の終わりを示す同じ文字は、解析側で除かれる。
+struct Bell(Sender<()>);
+
+impl vt100::Callbacks for Bell {
+    fn audible_bell(&mut self, _: &mut vt100::Screen) {
+        let _ = self.0.send(());
+    }
+}
+
 #[derive(Clone)]
 pub struct Screen {
     tasks: SyncSender<Task>,
@@ -48,13 +57,15 @@ pub struct Screen {
 }
 
 impl Screen {
-    pub fn start(size: Size) -> io::Result<Self> {
+    /// 2つ目の値には、CLI が音を鳴らすたびに知らせが届く。
+    pub fn start(size: Size) -> io::Result<(Self, Receiver<()>)> {
         let (tasks, queue) = mpsc::sync_channel(QUEUE);
         let lossy = Arc::new(AtomicBool::new(false));
         let dropped = lossy.clone();
+        let (bell, rings) = mpsc::channel();
         thread::Builder::new().spawn(move || {
             let (rows, cols) = nonzero(size);
-            let mut parser = vt100::Parser::new(rows, cols, 0);
+            let mut parser = vt100::Parser::new_with_callbacks(rows, cols, 0, Bell(bell));
             for task in queue {
                 match task {
                     Task::Output(bytes) => parser.process(&bytes),
@@ -69,7 +80,7 @@ impl Screen {
                 }
             }
         })?;
-        Ok(Self { tasks, lossy })
+        Ok((Self { tasks, lossy }, rings))
     }
 
     pub fn output(&self, bytes: &[u8]) {
@@ -125,12 +136,23 @@ mod tests {
 
     #[test]
     fn 日本語と代替画面を含む表示をそのまま読める() {
-        let screen = Screen::start(Size { rows: 4, cols: 20 }).unwrap();
+        let (screen, _rings) = Screen::start(Size { rows: 4, cols: 20 }).unwrap();
         screen.output("古い行\r\n\x1b[?1049h\x1b[H\x1b[?2004h❯ 1. りんご\r\n".as_bytes());
         screen.output("  2. ぶどう".as_bytes());
         let seen = screen.snapshot().unwrap();
         assert_eq!(seen.rows, ["❯ 1. りんご", "  2. ぶどう"]);
         assert!(seen.modes.bracketed_paste);
         assert!(!seen.lossy);
+    }
+
+    #[test]
+    fn 音は数え_タイトルを変える_osc_の終わりは数えない() {
+        let (screen, rings) = Screen::start(Size { rows: 4, cols: 20 }).unwrap();
+        screen.output(b"\x1b]0;title\x07\x1b]9;4;1;50\x07");
+        screen.snapshot().unwrap();
+        assert!(rings.try_recv().is_err());
+        screen.output(b"\x07");
+        screen.snapshot().unwrap();
+        assert!(rings.try_recv().is_ok());
     }
 }

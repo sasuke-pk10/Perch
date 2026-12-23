@@ -7,7 +7,7 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::link::{NOT_INSTALLED, OUTDATED, Sources};
 
@@ -28,6 +28,17 @@ pub struct Wsl {
 pub struct Distribution {
     pub name: String,
     pub running: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookChange {
+    pub path: String,
+    pub before: Option<String>,
+    pub after: Option<String>,
+}
+
+fn hooks(action: &str) -> String {
+    format!(r#"{HOME}; exec "$d/perch" hooks {action} "$1""#)
 }
 
 impl Wsl {
@@ -69,6 +80,17 @@ wake=$(wslpath -u "$1" 2>/dev/null || printf %s "$1")
         let script = format!(r#"{HOME}; [ -x "$d/perch" ] && echo yes || echo no"#);
         let answer = run(shell(name, &script, &[]), None)?;
         Ok(String::from_utf8_lossy(&answer.stdout).trim() == "yes")
+    }
+
+    /// Hook を登録すると設定ファイルがどう変わるか。何も書かない。
+    pub fn hook_change(&self, name: &str, cli: &str) -> io::Result<HookChange> {
+        let shown = run(shell(name, &hooks("show"), &[cli]), None)?;
+        Ok(serde_json::from_slice(&shown.stdout)?)
+    }
+
+    pub fn set_hooks(&self, name: &str, cli: &str, on: bool) -> io::Result<()> {
+        let action = if on { "add" } else { "remove" };
+        run(shell(name, &hooks(action), &[cli]), None).map(drop)
     }
 
     pub fn distributions(&self) -> io::Result<Vec<Distribution>> {

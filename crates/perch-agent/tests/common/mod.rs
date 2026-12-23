@@ -5,12 +5,15 @@
 use std::{
     ffi::{CString, OsString},
     fs,
+    io::{BufRead, BufReader, Write},
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
-    path::PathBuf,
+    path::{Path, PathBuf},
+    process::{Child, ChildStdin, Command, Stdio},
     ptr,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU32, Ordering},
+        mpsc::{self, Receiver},
     },
     thread,
     time::{Duration, Instant},
@@ -20,6 +23,7 @@ use perch_agent::{
     pty::{self, Change},
     screen::Size,
 };
+use perch_proto::{AgentMessage, Answer, DeliveryOutcome, Item, UiMessage};
 
 pub const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -160,4 +164,100 @@ pub fn until<T>(mut check: impl FnMut() -> Option<T>) -> Option<T> {
         thread::sleep(Duration::from_millis(10));
     }
     None
+}
+
+/// 画面側の代わりに `perch bridge` とやり取りする。
+pub struct Screen {
+    pub bridge: Child,
+    pub input: Option<ChildStdin>,
+    pub messages: Receiver<AgentMessage>,
+}
+
+impl Screen {
+    pub fn open(dir: &Path) -> Self {
+        let mut bridge = Command::new(env!("CARGO_BIN_EXE_perch"))
+            .arg("bridge")
+            .env("PERCH_RUNTIME_DIR", dir)
+            .env("PERCH_BRIDGE_GRACE_MS", "300")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (sender, messages) = mpsc::channel();
+        let output = BufReader::new(bridge.stdout.take().unwrap());
+        thread::spawn(move || {
+            for line in output.lines().map_while(Result::ok) {
+                let _ = sender.send(serde_json::from_str(&line).unwrap());
+            }
+        });
+        Self {
+            input: bridge.stdin.take(),
+            bridge,
+            messages,
+        }
+    }
+
+    pub fn wait<T>(&self, mut wanted: impl FnMut(AgentMessage) -> Option<T>) -> T {
+        let deadline = Instant::now() + PATIENCE;
+        let mut passed = Vec::new();
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.messages.recv_timeout(left) {
+                Ok(message) => {
+                    passed.push(message.clone());
+                    if let Some(found) = wanted(message) {
+                        return found;
+                    }
+                }
+                Err(_) => panic!("待っていた知らせが来ない: {passed:#?}"),
+            }
+        }
+    }
+
+    pub fn item(&self) -> Item {
+        self.wait(|message| match message {
+            AgentMessage::ItemChanged { item } => Some(item),
+            _ => None,
+        })
+    }
+
+    pub fn snapshot(&self) -> (usize, Vec<Item>) {
+        self.wait(|message| match message {
+            AgentMessage::Snapshot {
+                sessions, items, ..
+            } => Some((sessions.len(), items)),
+            _ => None,
+        })
+    }
+
+    pub fn send(&mut self, item: &Item, answer: Answer) {
+        let message = UiMessage::Reply {
+            reply_id: "r".into(),
+            item_id: item.id.clone(),
+            answer,
+        };
+        let line = serde_json::to_string(&message).unwrap();
+        writeln!(self.input.as_mut().unwrap(), "{line}").unwrap();
+    }
+
+    pub fn reply(&mut self, item: &Item, answer: Answer) -> DeliveryOutcome {
+        self.send(item, answer);
+        self.wait(|message| match message {
+            AgentMessage::Delivery { outcome, .. } => Some(outcome),
+            _ => None,
+        })
+    }
+
+    pub fn exit(&mut self) -> bool {
+        until(|| self.bridge.try_wait().unwrap())
+            .expect("bridge が終わらない")
+            .success()
+    }
+}
+
+impl Drop for Screen {
+    fn drop(&mut self) {
+        let _ = self.bridge.kill();
+        let _ = self.bridge.wait();
+    }
 }
