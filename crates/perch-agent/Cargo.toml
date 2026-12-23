@@ -1,0 +1,20 @@
+[package]
+name = "perch-agent"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "perch"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2"
+perch-proto = { path = "../perch-proto" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+signal-hook = "0.4"
+vt100 = "0.18"
+
+[lints]
+workspace = true

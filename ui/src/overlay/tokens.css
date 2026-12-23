@@ -1,0 +1,96 @@
+/* 寸法と色の決まり。--t は動きの長さの倍率。 */
+.perch {
+  --t: 1;
+  --settle: linear(0, 0.21 7%, 0.62 17%, 0.93 28%, 1.045 37%, 1.06 44%, 1.02 60%, 0.997 78%, 1);
+  --glide: cubic-bezier(0.22, 0.8, 0.24, 1);
+
+  --sky: #eef2f4;
+  --sky-lift: #fafcfc;
+  --sky-sink: #e0e7ea;
+  --ink: #19242a;
+  --ink-soft: #51626b;
+  --wire: #9fb0b8;
+  --call: #c2500f;
+  --call-wash: #fbe3d4;
+  --fault: #b3263a;
+  --shade: 0 1px 1px rgb(20 40 50 / 8%), 0 18px 48px -12px rgb(20 40 50 / 32%);
+
+  --ui: 'BIZ UDPGothic', 'Yu Gothic UI', 'Hiragino Sans', sans-serif;
+  --fixed: 'BIZ UDGothic', 'MS Gothic', 'Osaka-Mono', monospace;
+
+  color: var(--ink);
+  font: 400 13px/1.65 var(--ui);
+  -webkit-font-smoothing: antialiased;
+}
+.perch[data-theme='dark'] {
+  --sky: #1c262c;
+  --sky-lift: #26333a;
+  --sky-sink: #141c21;
+  --ink: #e9eff1;
+  --ink-soft: #a2b3bb;
+  --wire: #5b6f79;
+  --call: #ff9d5c;
+  --call-wash: #46301f;
+  --fault: #ff8593;
+  --shade: 0 0 0 1px rgb(255 255 255 / 7%), 0 18px 48px -10px rgb(0 0 0 / 65%);
+}
+.perch *,
+.perch *::before,
+.perch *::after {
+  box-sizing: border-box;
+}
+.perch button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+.perch button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+.perch :focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+.perch .act {
+  min-height: 32px;
+  padding: 0 14px;
+  border-radius: 7px;
+  background: var(--sky-sink);
+  font-weight: 700;
+  transition:
+    background calc(var(--t) * 120ms),
+    transform calc(var(--t) * 120ms);
+}
+.perch .act:not(:disabled):hover {
+  background: color-mix(in srgb, var(--sky-sink), var(--ink) 9%);
+}
+.perch .act:not(:disabled):active {
+  transform: translateY(1px);
+}
+.perch .act.main {
+  background: var(--ink);
+  color: var(--sky-lift);
+}
+.perch .act.main:not(:disabled):hover {
+  background: color-mix(in srgb, var(--ink), var(--sky) 16%);
+}
+.perch .link {
+  color: var(--ink-soft);
+  text-decoration: underline;
+  text-decoration-color: var(--wire);
+  text-underline-offset: 3px;
+}
+.perch .link:hover {
+  color: var(--ink);
+}
+@media (prefers-reduced-motion: reduce) {
+  .perch,
+  .perch * {
+    animation: none !important;
+    transition-duration: 1ms !important;
+  }
+}
