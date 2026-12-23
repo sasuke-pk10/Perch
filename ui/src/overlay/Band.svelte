@@ -28,7 +28,7 @@
 <button
   class={['band', { solid: label || floating }]}
   aria-expanded={expanded}
-  aria-label="Perch 稼働 {inbox.sessions.length}、未処理 {pending.length}{lost ? '、切断中' : ''}"
+  aria-label="Perchlet 稼働 {inbox.sessions.length}、未処理 {pending.length}{lost ? '、切断中' : ''}"
   {onclick}
 >
   <span class="call" style:width="{label ? labelWidth : 0}px">

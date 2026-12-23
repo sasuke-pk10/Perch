@@ -239,7 +239,7 @@ def set_auto_hide(on):
 
 
 def assert_band_on_top(perch):
-    overlay = user32.FindWindowW(None, "Perch")
+    overlay = user32.FindWindowW(None, "Perchlet")
 
     def whole():
         box = perch.overlay.locator(".band").bounding_box()
@@ -278,8 +278,8 @@ def main(perch):
     source = subprocess.run(["wsl.exe", "-d", DISTRO, "--", "wslpath", "-u", str(FAKE).replace("\\", "/")], capture_output=True, encoding="utf-8").stdout.strip()
     wsl(f"mkdir -p ~/bin ~/shop && cp '{source}' ~/bin/claude && chmod +x ~/bin/claude && echo 'PATH=$HOME/bin:$PATH' >> ~/.bashrc")
     assert "claude" in wsl("bash -ic 'type claude'"), "代役を用意できない"
-    user32.PostMessageW(window_titled("Perch の設定"), 0x0010, 0, 0)
-    until(lambda: not window_titled("Perch の設定"), "設定の窓が閉じない")
+    user32.PostMessageW(window_titled("Perchlet の設定"), 0x0010, 0, 0)
+    until(lambda: not window_titled("Perchlet の設定"), "設定の窓が閉じない")
     # WSL が初めて動く時に開く案内は、ほかの窓に重なる。
     welcome = window_titled("Windows Subsystem for Linux")
     if welcome:

@@ -9,7 +9,7 @@
   IgnorableNamespaces="uap uap10 desktop rescap">
   <Identity Name="{{name}}" Publisher="{{publisher}}" Version="{{version}}" ProcessorArchitecture="x64" />
   <Properties>
-    <DisplayName>Perch</DisplayName>
+    <DisplayName>Perchlet</DisplayName>
     <PublisherDisplayName>{{publisher_name}}</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
@@ -22,7 +22,7 @@
   <Applications>
     <Application Id="Perch" Executable="Perch.exe" uap10:RuntimeBehavior="packagedClassicApp" uap10:TrustLevel="mediumIL">
       <uap:VisualElements
-        DisplayName="Perch"
+        DisplayName="Perchlet"
         Description="AI コーディングエージェントの質問と完了を、タスクバーの端に溜めて答えられる受信箱"
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Square150x150Logo.png"
@@ -30,7 +30,7 @@
       <Extensions>
         <!-- 初めは切っておき、利用者が Windows の「スタートアップ アプリ」で入れる。 -->
         <desktop:Extension Category="windows.startupTask" Executable="Perch.exe" EntryPoint="Windows.FullTrustApplication">
-          <desktop:StartupTask TaskId="Perch" Enabled="false" DisplayName="Perch" />
+          <desktop:StartupTask TaskId="Perch" Enabled="false" DisplayName="Perchlet" />
         </desktop:Extension>
       </Extensions>
     </Application>

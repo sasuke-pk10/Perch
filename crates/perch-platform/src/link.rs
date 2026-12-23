@@ -269,7 +269,7 @@ impl<S: Sources> Manager<S> {
                 Ok(()) => self.connect(name),
                 Err(error) => self.retry_later(name, &error.to_string()),
             },
-            _ => self.retry_later(name, "WSL 側の Perch が途中で終わりました"),
+            _ => self.retry_later(name, "WSL 側の Perchlet が途中で終わりました"),
         }
     }
 

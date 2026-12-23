@@ -236,7 +236,7 @@
         {#if inbox.connection === 'lost'}
           <p class="banner" role="status">WSL との接続が切れました。つなぎ直しています。書きかけの返答は残ります。</p>
         {:else if inbox.connection === 'incompatible'}
-          <p class="banner" role="status">WSL 側の Perch と版が合いません。Perch を更新してください。</p>
+          <p class="banner" role="status">WSL 側の Perchlet と版が合いません。Perchlet を更新してください。</p>
         {/if}
         {#each Object.entries(unreachable) as [name, reason] (name)}
           <p class="banner" role="status">{name} につなげません。設定の「入れ直す」を試してください。（{reason}）</p>

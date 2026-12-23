@@ -91,9 +91,9 @@
   <section>
     <h1>WSL とつなぐ</h1>
     <p>
-      WSL のホームに Perch を1つ置き、シェルの設定に1行足します。claude、agy、codex、kiro-cli
-      を、いつもの名前のまま Perch が見守れるようになります。Codex は、次に起動した時に Hook の確認画面を出します。
-      そこで Perch の分を認めると、完了も届きます。同じ名前の関数を自分で作っている CLI には、手を加えません。
+      WSL のホームに Perchlet を1つ置き、シェルの設定に1行足します。claude、agy、codex、kiro-cli
+      を、いつもの名前のまま Perchlet が見守れるようになります。Codex は、次に起動した時に Hook の確認画面を出します。
+      そこで Perchlet の分（perch hook）を認めると、完了も届きます。同じ名前の関数を自分で作っている CLI には、手を加えません。
     </p>
     {#each distributions ?? [] as { name, running } (name)}
       <div class="row">
@@ -142,10 +142,10 @@
       <p class="soft">{distributions ? 'WSL が見つかりません。WSL を入れてから、この画面を開き直してください。' : '調べています…'}</p>
     {/each}
     <p class="need">
-      Perch を Windows から削除する前に、「取り除く」を押してください。削除した後は、WSL で
+      Perchlet を Windows から削除する前に、「取り除く」を押してください。削除した後は、WSL で
       <code>~/.local/share/perch/perch remove</code> を実行すると元に戻ります。
     </p>
-    <p class="need">サインインした時から動かすには、Windows の設定の「アプリ」→「スタートアップ」で Perch をオンにします。</p>
+    <p class="need">サインインした時から動かすには、Windows の設定の「アプリ」→「スタートアップ」で Perchlet をオンにします。</p>
   </section>
 
   <section>

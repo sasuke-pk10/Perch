@@ -193,7 +193,7 @@ fn open_settings(app: &AppHandle) {
         return;
     }
     let _ = WebviewWindowBuilder::new(app, SETTINGS, WebviewUrl::App("settings.html".into()))
-        .title("Perch の設定")
+        .title("Perchlet の設定")
         .inner_size(560.0, 640.0)
         .min_inner_size(420.0, 420.0)
         .build();
@@ -257,7 +257,7 @@ fn main() {
             app.manage(link);
 
             WebviewWindowBuilder::new(app, overlay::LABEL, WebviewUrl::App("overlay.html".into()))
-                .title("Perch")
+                .title("Perchlet")
                 .decorations(false)
                 .transparent(true)
                 .shadow(false)
@@ -271,9 +271,9 @@ fn main() {
             overlay::follow(app.handle());
 
             let open = MenuItem::with_id(app, "settings", "設定", true, None::<&str>)?;
-            let quit = MenuItem::with_id(app, "quit", "Perch を終了", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "Perchlet を終了", true, None::<&str>)?;
             let mut tray = TrayIconBuilder::new()
-                .tooltip("Perch")
+                .tooltip("Perchlet")
                 .menu(&Menu::with_items(app, &[&open, &quit])?)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "settings" => open_settings(app),
@@ -289,7 +289,7 @@ fn main() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("Perch を起動できません")
+        .expect("Perchlet を起動できません")
         .run(|_, event| {
             // 設定の窓を閉じても、帯は残る。
             if let tauri::RunEvent::ExitRequested { api, code, .. } = event

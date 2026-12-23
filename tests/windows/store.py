@@ -76,7 +76,7 @@ def enlarge():
 
 def tuck_away():
     """CI の窓を写さない。"""
-    overlay = user32.FindWindowW(None, "Perch")
+    overlay = user32.FindWindowW(None, "Perchlet")
 
     @WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     def look(window, _):

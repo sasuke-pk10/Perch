@@ -162,7 +162,7 @@ fn ignore_missing(result: io::Result<()>) -> io::Result<()> {
 fn init_script() -> String {
     let commands = COMMANDS.join(" ");
     format!(
-        r#"# Perch が作成。Perch の設定画面か ~/{PLACE}/perch remove で取り除ける。
+        r#"# Perchlet が作成。Perchlet の設定画面か ~/{PLACE}/perch remove で取り除ける。
 if [ -n "$BASH_VERSION$ZSH_VERSION" ] && [ -x ~/{PLACE}/perch ]; then
   _perch_wrap() {{
     if [ -x ~/{PLACE}/perch ]; then ~/{PLACE}/perch wrap "$@"; else command "$@"; fi
@@ -196,5 +196,5 @@ fn fish_script() -> String {
             )
         })
         .collect();
-    format!("# Perch が作成。\nif status is-interactive\n{functions}end\n")
+    format!("# Perchlet が作成。\nif status is-interactive\n{functions}end\n")
 }

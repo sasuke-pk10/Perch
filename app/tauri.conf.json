@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Perch",
+  "productName": "Perchlet",
   "identifier": "io.github.sasuke-pk10.perch",
   "build": {
     "frontendDist": "../ui/dist",

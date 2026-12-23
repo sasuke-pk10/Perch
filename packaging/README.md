@@ -1,8 +1,10 @@
 # Store へ出す手順（Mac）
 
+製品名は「Perchlet」。`perch` コマンド、`Perch.exe`、リポジトリの名前は、内部のものとして変えない。
+
 Windows 用の exe だけは GitHub Actions が作る。MSIX の作成とアップロードは Mac で行う。
 
-1. **登録して製品名を予約する（最初の1回）。** [storedeveloper.microsoft.com](https://storedeveloper.microsoft.com) から個人の開発者として登録する。ここから入れば無料で、本人確認の書類と顔写真が要る。続いて Partner Center で「Perch」を予約し、「製品 ID」の画面にある3つの値を `packaging/msix/identity.json` に写す。いま入っている値は、試すための仮のもの。
+1. **登録して製品名を予約する（最初の1回）。** [storedeveloper.microsoft.com](https://storedeveloper.microsoft.com) から個人の開発者として登録する。ここから入れば無料で、本人確認の書類と顔写真が要る。続いて Partner Center で「Perchlet」を予約し、「製品 ID」の画面にある3つの値を `packaging/msix/identity.json` に写す。いま入っている値は、試すための仮のもの。
 
    | identity.json | Partner Center の表示 |
    | --- | --- |
@@ -26,4 +28,4 @@ Windows 用の exe だけは GitHub Actions が作る。MSIX の作成とアッ�
    gh run download <CI の番号> -R sasuke-pk10/Perch -n store -D dist/store
    ```
 
-最初は「限定公開」で出す。一度一般公開で出すと、後から限定公開には変えられない。
+最初から一般公開で出す（2026-12-24 に決定）。後から限定公開には変えられない。
