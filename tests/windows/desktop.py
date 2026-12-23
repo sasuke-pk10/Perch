@@ -166,8 +166,7 @@ class Perch:
         self.start()
 
     def start(self):
-        env = {**os.environ, "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": "--remote-debugging-port=9222"}
-        self.process = subprocess.Popen([PERCH], env=env)
+        self.process = subprocess.Popen([PERCH])
         self.browser = until(lambda: self.playwright.chromium.connect_over_cdp("http://127.0.0.1:9222"), "Perch の画面につながらない", 30)
 
     def page(self, name):
@@ -372,6 +371,9 @@ def main(perch):
 
 
 OUT.mkdir(parents=True, exist_ok=True)
+# 画面を読むための口は、この CI の中だけでポリシーを使って開ける。環境変数の指定は効かない。
+subprocess.run(["reg", "add", r"HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments",
+                "/v", "Perch.exe", "/t", "REG_SZ", "/d", "--remote-debugging-port=9222", "/f"], check=True)
 with sync_playwright() as playwright:
     perch = Perch(playwright)
     try:

@@ -30,3 +30,7 @@ pub fn raise(_window: Window) -> bool {
 pub fn find_window(_words: &[&str]) -> Option<Window> {
     None
 }
+
+pub fn package_family() -> Option<String> {
+    None
+}

@@ -225,10 +225,18 @@ fn main() {
             app.manage(store);
 
             let resources = app.path().resource_dir()?.join("resources");
-            // WSL からも書けるよう、梱包の仕組みに左右されない場所に置く。
+            // MSIX では、AppData に書いたものが WSL から見えない場所へ振り替えられる。
+            // 振り替えの対象にならず、削除すれば一緒に消える、パッケージ専用の場所を使う。
             let wake: PathBuf = match std::env::var_os("PERCH_WAKE_DIR") {
                 Some(dir) => dir.into(),
-                None => app.path().local_data_dir()?.join("Perch").join("wake"),
+                None => {
+                    let local = app.path().local_data_dir()?;
+                    match desktop::package_family() {
+                        Some(family) => local.join("Packages").join(family).join("LocalState"),
+                        None => local.join("Perch"),
+                    }
+                    .join("wake")
+                }
             };
             let wsl = Wsl::new(&resources, wake.clone(), env!("PERCH_AGENT_BUILD"));
             app.manage(wsl.clone());

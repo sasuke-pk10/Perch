@@ -4,7 +4,7 @@ use std::{ffi::c_void, mem, sync::Mutex, thread, time::Duration};
 
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, POINT, RECT},
+        Foundation::{ERROR_SUCCESS, HWND, LPARAM, POINT, RECT},
         Graphics::{
             Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
             Gdi::{
@@ -12,6 +12,7 @@ use windows::{
                 MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow, RGN_OR, SetWindowRgn,
             },
         },
+        Storage::Packaging::Appx::GetCurrentPackageFamilyName,
         System::{
             Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
             Threading::{AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId},
@@ -32,7 +33,7 @@ use windows::{
             },
         },
     },
-    core::{BOOL, w},
+    core::{BOOL, PWSTR, w},
 };
 
 use super::{Anchor, Rect, Window};
@@ -40,6 +41,16 @@ use super::{Anchor, Rect, Window};
 /// 通知領域の位置が取れない時に空ける幅。倍率100%での値。
 const TRAY: i32 = 240;
 const LOOK_EVERY: Duration = Duration::from_millis(250);
+
+/// MSIX として動いている時の、パッケージの名前。そうでなければ None。
+pub fn package_family() -> Option<String> {
+    let mut name = [0; 256];
+    let mut length = name.len() as u32;
+    let result =
+        unsafe { GetCurrentPackageFamilyName(&mut length, Some(PWSTR(name.as_mut_ptr()))) };
+    (result == ERROR_SUCCESS)
+        .then(|| String::from_utf16_lossy(&name[..(length as usize).saturating_sub(1)]))
+}
 
 impl From<RECT> for Rect {
     fn from(rect: RECT) -> Self {

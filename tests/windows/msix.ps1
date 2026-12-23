@@ -1,0 +1,35 @@
+# 梱包した Perch を導入し、WSL の合図が届くことと、削除で跡が残らないことを確かめる。
+$ErrorActionPreference = 'Stop'
+$distro = 'Ubuntu-24.04'
+function Until($what, $seconds, $check) {
+  $end = (Get-Date).AddSeconds($seconds)
+  while ((Get-Date) -lt $end) { if (& $check) { Write-Host "合格 $what"; return }; Start-Sleep -Milliseconds 300 }
+  throw "不合格 $what"
+}
+$cert = New-SelfSignedCertificate -Type Custom -Subject 'CN=Perch Preview' -KeyUsage DigitalSignature `
+  -CertStoreLocation Cert:\CurrentUser\My -TextExtension '2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}'
+Export-Certificate -Cert $cert -FilePath test.cer | Out-Null
+Import-Certificate -FilePath test.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
+$signtool = (Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\10.*\x64\signtool.exe' | Sort-Object FullName)[-1].FullName
+Copy-Item Perch.msix signed.msix
+& $signtool sign /fd SHA256 /sha1 $cert.Thumbprint signed.msix
+if ($LASTEXITCODE) { throw '署名できない' }
+
+Add-AppxPackage signed.msix
+$package = Get-AppxPackage Perch.Preview
+Write-Host "合格 導入 $($package.PackageFullName)"
+Start-Process "shell:AppsFolder\$($package.PackageFamilyName)!Perch"
+Until '起動する' 20 { Get-Process Perch -ErrorAction SilentlyContinue }
+$wake = "$env:LOCALAPPDATA\Packages\$($package.PackageFamilyName)\LocalState\wake"
+Until '合図の置き場所ができる' 15 { Test-Path $wake }
+Start-Sleep 2
+# 動いている WSL から置いた合図を、Perch が読んで消すか。
+$inside = (wsl.exe -d $distro -- wslpath -u ($wake -replace '\\', '/')).Trim()
+wsl.exe -d $distro -- touch "$inside/$distro"
+if ($LASTEXITCODE) { throw 'WSL から合図を置けない' }
+Until 'WSL の合図が届く' 10 { -not (Test-Path "$wake\$distro") }
+
+Get-Process Perch | Stop-Process -Force
+Start-Sleep 1
+Remove-AppxPackage $package.PackageFullName
+Until '削除で専用の場所も消える' 20 { -not (Test-Path $wake) }

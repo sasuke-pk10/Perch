@@ -143,9 +143,9 @@ Peek の操作は、×（および Esc）で一覧へ戻る、ターミナルの
 | CLI | 検知 | Hook の登録 |
 | --- | --- | --- |
 | Claude Code | `PermissionRequest`（質問・承認・計画確認）、`Stop` | 起動時に `--settings` で渡す。設定ファイルは変更しない |
-| Antigravity | `Stop`、`PreToolUse` の `ask_question`、BEL | `~/.gemini/config/hooks.json` へ追記し、`notifications` を有効にする（デスクトップ通知も出る） |
-| Codex | `PermissionRequest`、`Stop` | `~/.codex/hooks.json` へ追記。初回に `/hooks` での信頼が必要 |
-| Kiro | `PermissionRequest`（V3 の 3.4.0 以降）、`Stop` | `~/.kiro/hooks/` に専用ファイルを追加 |
+| Antigravity | `Stop`、`PreToolUse` の `ask_question`、BEL | 設定画面で変更内容を見せ、認めた時だけ `~/.gemini/config/hooks.json` へ追記する |
+| Codex | 画面の承認・質問、`PermissionRequest`、`Stop` | 起動時に `-c` で渡す（0.163 以降）。設定ファイルは変更しない。Codex の確認画面で利用者が認めるまで動かない |
+| Kiro | `PermissionRequest`（V3 の 3.4.0 以降）、`Stop`、BEL | 設定画面で内容を見せ、認めた時だけ `~/.kiro/hooks/perch.json` を作る |
 
 - Hook は判断を返さない。Antigravity の `Stop` は `{"decision":"stop"}` で抜ける。
 - 既存の設定に追記する時は、差分を見せて確認を取り、元に戻せるようにする。
@@ -224,3 +224,25 @@ Peek の操作は、×（および Esc）で一覧へ戻る、ターミナルの
 - 「元の窓へフォーカスを返す」「外側のクリックで閉じる」はブラウザの仕組みに頼っている。Tauri につなぐ時に差し替え口を作る。
 - 再接続の時に、切断中に届いた項目をまとめて1回だけ知らせる。
 - PTY プロキシは macOS で動作を確かめ、Linux は型検査だけ通している。WSL か GitHub Actions でテストを動かす。
+
+## 12. 計画からの変更（フェーズ1以降）
+
+| 変更 | 理由 |
+| --- | --- |
+| 実機での確認を、GitHub Actions の Windows と WSL2 での確認に置き換えた | 検証機がなく、Smart App Control も外せないため（利用者の指示） |
+| 合図は Perch.exe の呼び出しでなく、Windows 側のフォルダーに置くファイルにした | exe の起動を待たず、CLI の起動に影響しない |
+| 定期確認では接続せず、新しく動き始めた WSL に1回だけつなぐ | 定期的につなぐと、WSL が止まらなくなる |
+| 帯の窓は最大寸法でなく画面全体とし、見えている形だけを残す | 一覧と Peek の位置を画面側だけで決められる |
+| ソケットの置き場所に XDG_RUNTIME_DIR を使わない | `wsl.exe` から直接起動した `bridge` に渡らない |
+| Claude Code の計画の承認は「Yes, manually approve edits」を選ぶ | 最も狭い許可にするため |
+| WSL 側の版が違えば、次の接続時に自動で入れ替える。動作中の CLI は古いまま動き続ける | Store が更新するのは Windows 側だけのため |
+| Codex の承認は、画面に出てから知らせる | Codex の自動審査でも Hook が届き、質問と誤るため |
+| Codex の Hook を Perch 側で承認済みにしない | Codex の安全確認を無意味にするため |
+| Antigravity と Kiro の質問は、画面の写しとキーのボタンで答える | 実物の選択画面を確かめておらず、番号を送ると誤答になりうるため |
+| MSIX では、合図をパッケージ専用のフォルダーに置く | AppData への書き込みが振り替えられ、WSL から見えないため |
+
+### 実物で確かめていないこと
+
+- Antigravity と Kiro の質問・承認の画面。Hook の形式は公式資料に従い、代役の CLI で確かめた。
+- Codex の質問画面。公開されているソースに合わせた代役で確かめた。承認画面は 0.180.0 の実物で確かめた。
+- 音の聞こえ方と、日本語の変換を伴う入力の手触り。

@@ -123,3 +123,28 @@ jobs:
         with:
           name: shots
           path: shots
+
+  # 使い捨ての証明書で署名し、この CI の中だけで導入して確かめる。配布には使わない。
+  msix:
+    needs: windows
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: Perch-windows-x64
+          path: perch
+      - uses: Vampire/setup-wsl@v7
+        with:
+          distribution: Ubuntu-24.04
+          wsl-version: 2
+      - run: pip install pillow
+      - run: python packaging/msix/build.py perch Perch.msix
+        env:
+          PYTHONUTF8: 1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Perch-msix-unsigned
+          path: Perch.msix
+      - run: ./tests/windows/msix.ps1
