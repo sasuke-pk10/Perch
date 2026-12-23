@@ -4,9 +4,7 @@
   "identifier": "io.github.sasuke-pk10.perch",
   "build": {
     "frontendDist": "../ui/dist",
-    "devUrl": "http://localhost:5317",
-    "beforeDevCommand": "npm --prefix ../ui run dev -- --port 5317 --strictPort",
-    "beforeBuildCommand": "npm --prefix ../ui run build"
+    "devUrl": "http://localhost:5317"
   },
   "app": {
     "macOSPrivateApi": true,

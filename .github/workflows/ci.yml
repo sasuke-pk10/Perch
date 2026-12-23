@@ -86,7 +86,7 @@ jobs:
           pattern: perch-*
           path: app/resources
           merge-multiple: true
-      - run: npm ci
+      - run: npm ci && npm run build
         working-directory: ui
       - run: ../ui/node_modules/.bin/tauri build --no-bundle
         shell: bash
