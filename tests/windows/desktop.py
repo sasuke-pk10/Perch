@@ -150,7 +150,7 @@ def check(name):
 
 
 def wsl(script, check=True):
-    done = subprocess.run(["wsl.exe", "-d", DISTRO, "--", "bash", "-c", script], capture_output=True, encoding="utf-8")
+    done = subprocess.run(["wsl.exe", "-d", DISTRO, "--exec", "bash", "-c", script], capture_output=True, encoding="utf-8")
     assert not check or done.returncode == 0, done.stderr + done.stdout
     return done.stdout
 
@@ -203,6 +203,29 @@ class Perch:
         time.sleep(0.5)
 
 
+user32.WindowFromPoint.argtypes, user32.WindowFromPoint.restype = [wintypes.POINT], wintypes.HWND
+
+
+def under(x, y):
+    """この位置のクリックを受ける窓。"""
+    return user32.GetAncestor(user32.WindowFromPoint(wintypes.POINT(int(x), int(y))), 2)
+
+
+def assert_band_on_top(perch):
+    overlay = user32.FindWindowW(None, "Perch")
+
+    def whole():
+        box = perch.overlay.locator(".band").bounding_box()
+        ratio = perch.overlay.evaluate("devicePixelRatio")
+        y = (box["y"] + box["height"] / 2) * ratio
+        ends = [(box["x"] + 3) * ratio, (box["x"] + box["width"] - 3) * ratio]
+        tops = [under(x, y) for x in ends]
+        assert tops == [overlay, overlay], f"帯 {ends} の上にあるのは {tops}、Perch は {overlay}"
+        return True
+
+    until(whole, "帯が隠れているか、欠けている", 5)
+
+
 def away():
     move(300, 200)
     time.sleep(0.1)
@@ -225,13 +248,19 @@ def main(perch):
         shot("02-導入後")
 
     source = subprocess.run(["wsl.exe", "-d", DISTRO, "--", "wslpath", "-u", str(FAKE).replace("\\", "/")], capture_output=True, encoding="utf-8").stdout.strip()
-    wsl(f"mkdir -p ~/bin ~/shop && cp '{source}' ~/bin/claude && chmod +x ~/bin/claude && grep -q HOME/bin ~/.bashrc || echo 'PATH=$HOME/bin:$PATH' >> ~/.bashrc")
-    settings.close()
+    wsl(f"mkdir -p ~/bin ~/shop && cp '{source}' ~/bin/claude && chmod +x ~/bin/claude && echo 'PATH=$HOME/bin:$PATH' >> ~/.bashrc")
+    assert "claude" in wsl("bash -ic 'type claude'"), "代役を用意できない"
+    user32.PostMessageW(window_titled("Perch の設定"), 0x0010, 0, 0)
+    until(lambda: not window_titled("Perch の設定"), "設定の窓が閉じない")
+    # WSL が初めて動く時に開く案内は、ほかの窓に重なる。
+    welcome = window_titled("Windows Subsystem for Linux")
+    if welcome:
+        user32.PostMessageW(welcome, 0x0010, 0, 0)
 
     subprocess.Popen(["notepad.exe"])
     editor = until(lambda: window_titled("Notepad"), "メモ帳が開かない")
     terminal_process = subprocess.Popen(
-        ["conhost.exe", "wsl.exe", "-d", DISTRO, "--cd", "~/shop", "--", "bash", "-ic", "claude; exec bash"]
+        ["conhost.exe", "wsl.exe", "-d", DISTRO, "--cd", "~/shop", "--exec", "bash", "-ic", "claude; exec bash"]
     )
     terminal = until(lambda: next((w for w in [window_titled("shop"), window_titled("wsl"), window_titled("claude")] if w), None), "ターミナルが開かない")
 
@@ -290,19 +319,14 @@ def main(perch):
     def _():
         away()
         time.sleep(0.8)
-        rect = wintypes.RECT()
+        # 端末と重ならず、Perch の透明な窓だけが上にある場所へ置く。
+        user32.SetWindowPos(terminal, 0, 20, 300, 700, 380, 0x0010)
+        user32.SetWindowPos(editor, 0, 450, 10, 500, 260, 0x0010)
         activate(terminal)
-        user32.SetWindowPos(editor, 0, 100, 100, 700, 450, 0x0010)
-        user32.GetWindowRect(editor, ctypes.byref(rect))
-        activate(editor)
-        activate(terminal)
-        user32.SetWindowPos(editor, 0, 0, 0, 0, 0, 0x0013)
-        at = wintypes.POINT(rect.left + 350, rect.top + 250)
-        user32.WindowFromPoint.argtypes, user32.WindowFromPoint.restype = [wintypes.POINT], wintypes.HWND
-        root = user32.GetAncestor(user32.WindowFromPoint(at), 2)
-        overlay = user32.FindWindowW(None, "Perch")
-        assert root != overlay, "Perch の透明な部分がクリックを受けている"
-        click(at.x, at.y)
+        x, y = 700, 150
+        root = under(x, y)
+        assert root == editor, f"後ろの窓でなく {root} がクリックを受ける"
+        click(x, y)
         until(lambda: front()[0] == editor, "後ろの窓に届かない", 3)
 
     @check("計画を Peek で読み、理由を添えて差し戻せる")
@@ -337,10 +361,8 @@ def main(perch):
         click(bar.left + 40, (bar.top + bar.bottom) // 2)
         time.sleep(1)
         shot("10-タスクバーを押した後")
-        x, y = perch.spot(perch.overlay.locator(".band"))
-        root = user32.GetAncestor(user32.WindowFromPoint(wintypes.POINT(int(x), int(y))), 2)
+        assert_band_on_top(perch)
         press(0x1B)
-        assert root == user32.FindWindowW(None, "Perch"), "タスクバーの下に隠れた"
 
     @check("Perch を強制終了しても CLI は動き続け、開き直すと未処理が残っている")
     def _():
@@ -365,10 +387,8 @@ def main(perch):
             subprocess.Popen(["explorer.exe"])
         until(lambda: user32.FindWindowW("Shell_TrayWnd", None) not in (0, None, old), "タスクバーが戻らない", 30)
         time.sleep(4)
-        x, y = perch.spot(perch.overlay.locator(".band"))
-        root = user32.GetAncestor(user32.WindowFromPoint(wintypes.POINT(int(x), int(y))), 2)
         shot("12-エクスプローラー再起動後")
-        assert root == user32.FindWindowW(None, "Perch"), "帯が見えない"
+        assert_band_on_top(perch)
 
     @check("すべての CLI が終わると、WSL は自分で止まる")
     def _():

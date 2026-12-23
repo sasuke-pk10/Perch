@@ -139,12 +139,8 @@ jobs:
         with:
           distribution: Ubuntu-24.04
           wsl-version: 2
-      - run: pip install pillow
+      # 配布用は Mac で作る。同じ手順なので、同じ SHA-256 になる。
       - run: python packaging/msix/build.py perch Perch.msix
         env:
           PYTHONUTF8: 1
-      - uses: actions/upload-artifact@v7
-        with:
-          name: Perch-msix-unsigned
-          path: Perch.msix
       - run: ./tests/windows/msix.ps1

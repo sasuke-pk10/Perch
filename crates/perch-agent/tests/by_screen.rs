@@ -11,23 +11,31 @@ use std::{
 use common::{Screen, Terminal};
 use perch_proto::{AgentMessage, Answer, Body, DeliveryOutcome, Item, ItemDetail, TerminalKey};
 
-struct Home(PathBuf);
+struct Home {
+    dir: PathBuf,
+    cli: &'static str,
+}
 
 impl Home {
-    fn new(name: &str) -> Self {
-        let home = std::env::temp_dir().join(format!("perch-agy-{}-{name}", std::process::id()));
+    /// `cli` は、登録する時の名前。
+    fn new(cli: &'static str, name: &str) -> Self {
+        let home = std::env::temp_dir().join(format!("perch-{cli}-{}-{name}", std::process::id()));
+        let (fake, command) = match cli {
+            "kiro" => ("tests/fake-kiro.py", "kiro-cli"),
+            _ => ("tests/fake-agy.py", "agy"),
+        };
         std::fs::create_dir_all(home.join(".local/share/perch")).unwrap();
-        let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-agy.py");
-        let _ = symlink(fake, home.join("agy"));
+        let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join(fake);
+        let _ = symlink(fake, home.join(command));
         let perch = home.join(".local/share/perch/perch");
         let _ = symlink(env!("CARGO_BIN_EXE_perch"), perch);
-        Self(home)
+        Self { dir: home, cli }
     }
 
     fn hooks(&self, action: &str) -> String {
         let output = Command::new(env!("CARGO_BIN_EXE_perch"))
-            .args(["hooks", action, "antigravity"])
-            .env("HOME", &self.0)
+            .args(["hooks", action, self.cli])
+            .env("HOME", &self.dir)
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
@@ -35,9 +43,14 @@ impl Home {
     }
 
     fn start(&self) -> (Terminal, Screen) {
+        let command = if self.cli == "kiro" {
+            "kiro-cli"
+        } else {
+            "agy"
+        };
         let terminal = Terminal::open(
-            &[self.0.join("agy").to_str().unwrap()],
-            &[("HOME", self.0.to_str().unwrap())],
+            &[self.dir.join(command).to_str().unwrap()],
+            &[("HOME", self.dir.to_str().unwrap())],
         );
         terminal.wait_for("はじめまして");
         let screen = Screen::open(&terminal.dir);
@@ -55,8 +68,8 @@ fn shown(item: &Item) -> String {
 
 #[test]
 fn 登録すると質問と完了が届き_矢印や決定のキーで答えられる() {
-    let home = Home::new("hooks");
-    let file = home.0.join(".gemini/config/hooks.json");
+    let home = Home::new("antigravity", "hooks");
+    let file = home.dir.join(".gemini/config/hooks.json");
     assert!(home.hooks("show").contains("hook antigravity"));
     assert!(!file.exists(), "見せるだけで書いてはいけない");
     home.hooks("add");
@@ -89,7 +102,7 @@ fn 登録すると質問と完了が届き_矢印や決定のキーで答えら�
 
 #[test]
 fn 登録していなくても_音で呼ばれたら入力待ちとして知らせる() {
-    let home = Home::new("bell");
+    let home = Home::new("antigravity", "bell");
     let (terminal, mut screen) = home.start();
     terminal.type_in("permit\r");
     let item = screen.item();
@@ -114,7 +127,7 @@ fn 登録していなくても_音で呼ばれたら入力待ちとして知ら�
 
 #[test]
 fn 完了の音は_入力待ちと二重に知らせない() {
-    let home = Home::new("once");
+    let home = Home::new("antigravity", "once");
     home.hooks("add");
     let (terminal, screen) = home.start();
     terminal.type_in("title\r");
@@ -126,4 +139,37 @@ fn 完了の音は_入力待ちと二重に知らせない() {
             assert_eq!(item.detail, ItemDetail::Done);
         }
     }
+}
+
+#[test]
+fn kiro_の承認待ちに気づき_自動で認められたものは知らせない() {
+    let home = Home::new("kiro", "permit");
+    home.hooks("add");
+    let (terminal, mut screen) = home.start();
+    terminal.type_in("permit\r");
+    let item = screen.item();
+    assert_eq!(
+        (&item.detail, item.summary.as_str()),
+        (&ItemDetail::Waiting, "npm test")
+    );
+    assert!(shown(&item).contains("Allow shell?"));
+    screen.send(
+        &item,
+        Answer::Key {
+            key: TerminalKey::Enter,
+        },
+    );
+    terminal.wait_for("終わりました: permit");
+    let next = |id: String| {
+        screen.wait(|message| match message {
+            AgentMessage::ItemChanged { item } if item.id != id => Some(item),
+            _ => None,
+        })
+    };
+    let done = next(item.id);
+    assert_eq!(done.detail, ItemDetail::Done);
+    terminal.type_in("trusted\r");
+    assert_eq!(next(done.id).detail, ItemDetail::Done);
+    home.hooks("remove");
+    assert!(!home.dir.join(".kiro/hooks/perch.json").exists());
 }

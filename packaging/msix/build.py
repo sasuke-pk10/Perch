@@ -1,61 +1,77 @@
-"""MSIX を作る。署名はしない（Store が行う）。
+#!/usr/bin/env python3
+"""Mac で MSIX を作る。追加の道具は要らない。署名は Store が行うので、ここではしない。
 
-使い方: python build.py <Perch.exe のあるフォルダー> <出力する .msix>
+使い方: python3 build.py <Perch.exe と resources のあるフォルダー> <出力する .msix>
+
+同じ入力からは同じファイルができる。CI は同じ手順で作ったものを Windows に導入して確かめるので、
+SHA-256 が一致すれば、手元のものも確かめたものと同じ中身だと分かる。
 """
 
-import glob
-import os
+import base64
+import hashlib
+import json
 import re
-import shutil
-import subprocess
 import sys
-import tempfile
+import zipfile
 from pathlib import Path
-from xml.sax.saxutils import escape
-
-from PIL import Image
+from xml.sax.saxutils import escape, quoteattr
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent.parent
-source, target = Path(sys.argv[1]), Path(sys.argv[2])
-version = re.search(r'^version = "(\d+\.\d+\.\d+)"', (ROOT / "Cargo.toml").read_text("utf-8"), re.M)[1]
-values = {
-    # 予約前の仮の値。このまま Store へは出せない。
-    "name": os.environ.get("MSIX_NAME", "Perch.Preview"),
-    "publisher": os.environ.get("MSIX_PUBLISHER", "CN=Perch Preview"),
-    "publisher_name": os.environ.get("MSIX_PUBLISHER_NAME", "Perch Preview"),
-    "version": f"{version}.0",
-}
+BLOCK = 64 * 1024
+TYPES = {"exe": "application/x-msdownload", "png": "image/png", "xml": "application/vnd.ms-appx.manifest+xml"}
 
-with tempfile.TemporaryDirectory() as work:
-    work = Path(work)
-    shutil.copy(source / "Perch.exe", work)
-    shutil.copytree(source / "resources", work / "resources")
-    for name in ("perch-x86_64", "perch-aarch64"):
-        assert (work / "resources" / name).stat().st_size > 100_000, f"{name} が同梱されていない"
-    (work / "Assets").mkdir()
-    icon = Image.open(ROOT / "app/icons/icon.png").convert("RGBA")
-    for name, size in {
-        "StoreLogo": 50,
-        "Square150x150Logo": 150,
-        "Square44x44Logo": 44,
-        "Square44x44Logo.targetsize-48_altform-unplated": 48,
-    }.items():
-        icon.resize((size, size), Image.LANCZOS).save(work / "Assets" / f"{name}.png")
-    manifest = (HERE / "AppxManifest.xml").read_text("utf-8")
-    for name, value in values.items():
-        manifest = manifest.replace("{{" + name + "}}", escape(value, {'"': "&quot;"}))
-    (work / "AppxManifest.xml").write_text(manifest, "utf-8")
 
-    def tool(name):
-        found = sorted(glob.glob(rf"C:\Program Files (x86)\Windows Kits\10\bin\10.*\x64\{name}"))
-        assert found, f"{name} がない。Windows SDK を入れてください"
-        return found[-1]
+def manifest():
+    identity = json.loads((HERE / "identity.json").read_text("utf-8"))
+    version = re.search(r'^version = "(\d+\.\d+\.\d+)"', (HERE.parent.parent / "Cargo.toml").read_text("utf-8"), re.M)[1]
+    text = (HERE / "AppxManifest.xml").read_text("utf-8")
+    for name, value in {**identity, "version": f"{version}.0"}.items():
+        text = text.replace("{{" + name + "}}", escape(value, {'"': "&quot;"}))
+    assert "{{" not in re.sub(r"<!--.*?-->", "", text, flags=re.S), "埋まっていない項目がある"
+    return text.encode()
 
-    # 大きさ違いのアイコンは、索引を作らないと使われない。
-    config = work.parent / f"{work.name}.priconfig.xml"
-    subprocess.run([tool("makepri.exe"), "createconfig", "/cf", config, "/dq", "ja-JP", "/o"], check=True)
-    subprocess.run([tool("makepri.exe"), "new", "/pr", work, "/cf", config, "/of", work / "resources.pri", "/o"], check=True)
-    config.unlink()
-    subprocess.run([tool("makeappx.exe"), "pack", "/d", work, "/p", target, "/o"], check=True)
-print(f"{target} {target.stat().st_size / 1e6:.1f}MB 版 {version}")
+
+def block_map(files):
+    """Windows が中身を確かめるための、64KB ごとのハッシュの一覧。"""
+    lines = ['<?xml version="1.0" encoding="UTF-8" standalone="no"?>',
+             '<BlockMap xmlns="http://schemas.microsoft.com/appx/2010/blockmap" HashMethod="http://www.w3.org/2001/04/xmlenc#sha256">']
+    for name, data in files.items():
+        windows_name = quoteattr(name.replace("/", "\\"))
+        lines.append(f'<File Name={windows_name} Size="{len(data)}" LfhSize="{30 + len(name.encode())}">')
+        for at in range(0, len(data), BLOCK):
+            digest = base64.b64encode(hashlib.sha256(data[at:at + BLOCK]).digest()).decode()
+            lines.append(f'<Block Hash="{digest}"/>')
+        lines.append("</File>")
+    return "".join([*lines, "</BlockMap>"]).encode()
+
+
+def content_types(files):
+    lines = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+             '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">']
+    lines += [f'<Default Extension="{ending}" ContentType="{kind}"/>' for ending, kind in TYPES.items()]
+    lines += [f'<Override PartName={quoteattr("/" + name)} ContentType="application/octet-stream"/>'
+              for name in files if name.rsplit(".", 1)[-1] not in TYPES]
+    lines += ['<Override PartName="/AppxBlockMap.xml" ContentType="application/vnd.ms-appx.blockmap+xml"/>', "</Types>"]
+    return "".join(lines).encode()
+
+
+def main(source, target):
+    files = {"Perch.exe": (source / "Perch.exe").read_bytes()}
+    assert files["Perch.exe"][:2] == b"MZ", "Perch.exe が Windows の実行ファイルでない"
+    for name in ("perch-aarch64", "perch-x86_64"):
+        files[f"resources/{name}"] = (source / "resources" / name).read_bytes()
+        assert files[f"resources/{name}"][:4] == b"\x7fELF", f"{name} が Linux の実行ファイルでない"
+    for path in sorted((HERE / "Assets").glob("*.png")):
+        files[f"Assets/{path.name}"] = path.read_bytes()
+    files["AppxManifest.xml"] = manifest()
+    parts = {**files, "AppxBlockMap.xml": block_map(files), "[Content_Types].xml": content_types(files)}
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_STORED) as package:
+        for name, data in parts.items():
+            entry = zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0))
+            entry.create_system = 0
+            package.writestr(entry, data)
+    data = target.read_bytes()
+    print(f"{target} {len(data) / 1e6:.1f}MB SHA-256 {hashlib.sha256(data).hexdigest()}")
+
+
+main(Path(sys.argv[1]), Path(sys.argv[2]))

@@ -1,12 +1,13 @@
 # 梱包した Perch を導入し、WSL の合図が届くことと、削除で跡が残らないことを確かめる。
 $ErrorActionPreference = 'Stop'
 $distro = 'Ubuntu-24.04'
+$identity = Get-Content packaging/msix/identity.json -Raw | ConvertFrom-Json
 function Until($what, $seconds, $check) {
   $end = (Get-Date).AddSeconds($seconds)
   while ((Get-Date) -lt $end) { if (& $check) { Write-Host "合格 $what"; return }; Start-Sleep -Milliseconds 300 }
   throw "不合格 $what"
 }
-$cert = New-SelfSignedCertificate -Type Custom -Subject 'CN=Perch Preview' -KeyUsage DigitalSignature `
+$cert = New-SelfSignedCertificate -Type Custom -Subject $identity.publisher -KeyUsage DigitalSignature `
   -CertStoreLocation Cert:\CurrentUser\My -TextExtension '2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}'
 Export-Certificate -Cert $cert -FilePath test.cer | Out-Null
 Import-Certificate -FilePath test.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
@@ -16,7 +17,7 @@ Copy-Item Perch.msix signed.msix
 if ($LASTEXITCODE) { throw '署名できない' }
 
 Add-AppxPackage signed.msix
-$package = Get-AppxPackage Perch.Preview
+$package = Get-AppxPackage $identity.name
 Write-Host "合格 導入 $($package.PackageFullName)"
 Start-Process "shell:AppsFolder\$($package.PackageFamilyName)!Perch"
 Until '起動する' 20 { Get-Process Perch -ErrorAction SilentlyContinue }

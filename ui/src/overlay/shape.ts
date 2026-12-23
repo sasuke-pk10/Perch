@@ -60,7 +60,8 @@ export function trackShape(root: HTMLElement, shape: Host['shape']): () => void 
   }
 
   const changes = new MutationObserver(start);
-  changes.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
+  // 帯の置き場所は root の外側で決まるので、全体を見る。
+  changes.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
   window.addEventListener('resize', start);
   start();
   return () => {

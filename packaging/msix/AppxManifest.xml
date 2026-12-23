@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- {{…}} は build.py が埋める。Identity の値は、Partner Center で製品名を予約すると決まる。 -->
+<!-- {{…}} は build.py が埋める。値は identity.json に書く。 -->
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
