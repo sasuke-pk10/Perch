@@ -63,7 +63,7 @@ class Mode(Structure):
 
 
 def enlarge():
-    for width, height in ((1600, 900), (1920, 1080), (1366, 768)):
+    for width, height in ((1366, 768), (1600, 900), (1920, 1080)):
         mode = Mode(fields=0x180000, width=width, height=height)
         mode.size = sizeof(mode)
         if user32.ChangeDisplaySettingsW(byref(mode), 0) == 0:
@@ -76,10 +76,11 @@ def enlarge():
 
 def tuck_away():
     """CI の窓を写さない。"""
+    overlay = user32.FindWindowW(None, "Perch")
 
     @WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     def look(window, _):
-        if user32.IsWindowVisible(window) and user32.GetWindowTextLengthW(window) and user32.GetWindowLongPtrW(window, -16) & 0x00020000:
+        if window != overlay and user32.IsWindowVisible(window) and user32.GetWindowTextLengthW(window) and user32.GetWindowLongPtrW(window, -16) & 0x00020000:
             user32.ShowWindow(window, 7)
         return True
 
@@ -119,7 +120,10 @@ def main(perch):
         away()
         terminals.append(launch("web-shop"))
         until(lambda: "質問" in perch.overlay.locator(".band").inner_text(), "質問で帯が伸びない")
+        desktop.activate(editor)
+        user32.ShowWindow(editor, 3)
         time.sleep(0.8)
+        desktop.assert_band_on_top(perch)
         shot("1-知らせ")
         calling(perch, 3)
         perch.open_list()

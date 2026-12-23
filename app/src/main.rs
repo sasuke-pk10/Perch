@@ -262,6 +262,7 @@ fn main() {
                 .transparent(true)
                 .shadow(false)
                 .resizable(false)
+                .minimizable(false)
                 .skip_taskbar(true)
                 .always_on_top(true)
                 .focused(false)

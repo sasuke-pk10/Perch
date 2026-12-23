@@ -26,10 +26,10 @@ use windows::{
                 FindWindowExW, FindWindowW, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos,
                 GetForegroundWindow, GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
                 GetWindowThreadProcessId, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible,
-                IsZoomed, MSG, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-                SWP_NOSIZE, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-                WINEVENT_OUTOFCONTEXT, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
-                WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+                IsZoomed, MSG, SW_RESTORE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
+                SWP_NOOWNERZORDER, SWP_NOSIZE, SetForegroundWindow, SetWindowLongPtrW,
+                SetWindowPos, ShowWindow, WINEVENT_OUTOFCONTEXT, WS_CAPTION, WS_EX_APPWINDOW,
+                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
             },
         },
     },
@@ -288,6 +288,10 @@ impl Overlay {
 
     /// タスクバーを押すと、同じ最前面のタスクバーが上に来るので、戻す。
     pub fn keep_on_top(self) {
+        // ほかのソフトに最小化されると、利用者には戻す手段がない。
+        if unsafe { IsIconic(handle(self.0)) }.as_bool() {
+            let _ = unsafe { ShowWindow(handle(self.0), SW_SHOWNOACTIVATE) };
+        }
         let _ = unsafe {
             SetWindowPos(
                 handle(self.0),

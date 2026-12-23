@@ -21,8 +21,12 @@ fn claude() -> (Terminal, Screen) {
     let _ = std::os::unix::fs::symlink(fake, &name);
     let terminal = Terminal::open(&[name.to_str().unwrap()], &[]);
     terminal.wait_for("はじめまして");
-    let screen = Screen::open(&terminal.dir);
-    assert_eq!(screen.snapshot(), (1, vec![]));
+    // 最初の Hook が届くまでは、まだ現れない。
+    let screen = until(|| {
+        let screen = Screen::open(&terminal.dir);
+        (screen.snapshot() == (1, vec![])).then_some(screen)
+    })
+    .expect("セッションが現れない");
     (terminal, screen)
 }
 

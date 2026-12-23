@@ -74,6 +74,13 @@ def press(vk):
         send(event)
 
 
+def press_with_windows_key(vk):
+    for key, flags in ((0x5B, 0), (vk, 0), (vk, 2), (0x5B, 2)):
+        event = Input(type=1)
+        event.value.key.vk, event.value.key.flags = key, flags
+        send(event)
+
+
 def write(text):
     for char in text:
         for flags in (4, 6):
@@ -388,6 +395,17 @@ def main(perch):
         shot("10-タスクバーを押した後")
         assert_band_on_top(perch)
         press(0x1B)
+
+    @check("すべての窓を最小化しても、デスクトップを表示しても、帯は残る")
+    def _():
+        for key in "MD":
+            activate(editor)
+            press_with_windows_key(ord(key))
+            until(lambda: front()[0] != editor, f"Win+{key} が効かない", 5)
+            time.sleep(1)
+            shot(f"14-Win+{key}")
+            assert_band_on_top(perch)
+        activate(editor)
 
     @check("Perch を強制終了しても CLI は動き続け、開き直すと未処理が残っている")
     def _():
