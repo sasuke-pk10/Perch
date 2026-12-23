@@ -316,15 +316,17 @@ impl Service {
 
     fn hear_rings(&self, rings: &Receiver<()>) {
         // Claude Code は、待ちも完了も Hook で分かる。
-        let deaf = matches!(self.tracker.cli(), None | Some(Cli::Claude));
+        let cli = self.tracker.cli().filter(|cli| *cli != Cli::Claude);
         while rings.recv().is_ok() {
-            if deaf {
+            let Some(cli) = cli else {
                 continue;
-            }
+            };
             let before = self.tracker.heard();
             thread::sleep(REASON_WITHIN);
             while rings.try_recv().is_ok() {}
             if let Some(seen) = self.screen.snapshot()
+                // 中身を読める承認や質問は、`watch_dialogs` が知らせる。
+                && drive::read_dialog(cli, &seen.rows).is_none()
                 && !dialog::is_awaiting_helper(&seen.rows, self.tracker.is_paused())
             {
                 self.tracker.call(before, "", seen.rows);

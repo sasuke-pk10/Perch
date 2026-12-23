@@ -3,6 +3,8 @@
 #![allow(dead_code, reason = "テストごとに使う部分が違う")]
 
 use std::{
+    cell::RefCell,
+    collections::VecDeque,
     ffi::{CString, OsString},
     fs,
     io::{BufRead, BufReader, Write},
@@ -171,6 +173,7 @@ pub struct Screen {
     pub bridge: Child,
     pub input: Option<ChildStdin>,
     pub messages: Receiver<AgentMessage>,
+    early: RefCell<VecDeque<AgentMessage>>,
 }
 
 impl Screen {
@@ -194,12 +197,18 @@ impl Screen {
             input: bridge.stdin.take(),
             bridge,
             messages,
+            early: RefCell::default(),
         }
     }
 
     pub fn wait<T>(&self, mut wanted: impl FnMut(AgentMessage) -> Option<T>) -> T {
         let deadline = Instant::now() + PATIENCE;
         let mut passed = Vec::new();
+        while let Some(message) = self.early.borrow_mut().pop_front() {
+            if let Some(found) = wanted(message) {
+                return found;
+            }
+        }
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.messages.recv_timeout(left) {
@@ -242,10 +251,18 @@ impl Screen {
 
     pub fn reply(&mut self, item: &Item, answer: Answer) -> DeliveryOutcome {
         self.send(item, answer);
-        self.wait(|message| match message {
+        // 次の知らせが、返答の結果より先に届くことがある。
+        let mut early = VecDeque::new();
+        let outcome = self.wait(|message| match message {
             AgentMessage::Delivery { outcome, .. } => Some(outcome),
+            AgentMessage::ItemChanged { item: next } if next.id != item.id => {
+                early.push_back(AgentMessage::ItemChanged { item: next });
+                None
+            }
             _ => None,
-        })
+        });
+        self.early.borrow_mut().extend(early);
+        outcome
     }
 
     pub fn exit(&mut self) -> bool {

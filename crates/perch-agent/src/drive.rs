@@ -385,16 +385,19 @@ impl Hand<'_> {
         position: usize,
         at: impl Fn(&[String], &Menu) -> Option<usize>,
     ) -> Pressed {
-        let from = self.expect(&at)?;
-        let arrow: &[u8] = if from < position {
-            b"\x1b[B"
-        } else {
-            b"\x1b[A"
-        };
-        for _ in 0..from.abs_diff(position) {
+        let mut now = self.expect(&at)?;
+        // 続けて送るとまとめて読まれ、動かないことがあるので、1つずつ確かめる。
+        while now != position {
+            let (arrow, next): (&[u8], _) = if now < position {
+                (b"\x1b[B", now + 1)
+            } else {
+                (b"\x1b[A", now - 1)
+            };
             self.press(arrow)?;
+            self.expect(|rows, menu| (at(rows, menu) == Some(next)).then_some(()))?;
+            now = next;
         }
-        self.expect(|rows, menu| (at(rows, menu) == Some(position)).then_some(()))
+        Ok(())
     }
 
     fn kiro_question(&mut self, question: &Question, selection: &Selection) -> Pressed {

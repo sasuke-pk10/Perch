@@ -165,7 +165,8 @@ try:
             sys.stdout.flush()
             if prompt == "server":
                 continue
-            time.sleep(1.5)
+            # 音の後に画面を見る頃に、ちょうど承認の表示へ変わる。
+            time.sleep(1.4)
             show(" ┃ self: Command Runner needs approval for Bash", " ┃ " + "─" * 30, " ┃", " ┃ rm -rf ./nothing-here", " ┃", " ┃ ctrl+k approve · alt+j manage", "─" * 40, "> Auto mode", "─" * 40, "  ● Agent(self: Command Runner) · Gemini Neon  Blocked")
             sys.stdout.write("\x07")
             sys.stdout.flush()
