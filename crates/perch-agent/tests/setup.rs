@@ -190,6 +190,17 @@ fn 変えられない設定があっても_ほかは終えてから知らせる(
     assert!(!setup.status.success());
     assert!(String::from_utf8_lossy(&setup.stderr).contains(".bashrc"));
     assert!(!home.0.join(".bashrc.perch-backup").exists());
+    // 案内された行を利用者が足せば、次からは失敗にしない。
+    let said = String::from_utf8_lossy(&setup.stderr).into_owned();
+    let line = said
+        .lines()
+        .find(|line| line.starts_with("[ ! -r"))
+        .unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::write(&locked, format!("{line}\nexport A=1\n")).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o444)).unwrap();
+    assert!(run(&["setup", "/tmp"]).status.success());
+    fs::remove_file(&locked).unwrap();
     let text = fs::read(home.0.join(".zshrc")).unwrap();
     assert!(text.starts_with(b"# \xc6\xfc\xcb\xdc\n") && text.ends_with(b"# Perch\n"));
     assert!(run(&["remove"]).status.success());

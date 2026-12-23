@@ -221,7 +221,7 @@ impl Service {
         };
         // 待ちは、決めるキーを送って画面が進んだら終わったとみなす。
         let done = match answer {
-            Answer::Key { key } => matches!(key, TerminalKey::Enter | TerminalKey::Escape),
+            Answer::Key { key, .. } => matches!(key, TerminalKey::Enter | TerminalKey::Escape),
             _ => true,
         };
         let by_screen = item.detail == ItemDetail::Waiting || matches!(answer, Answer::Key { .. });

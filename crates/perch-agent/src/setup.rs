@@ -26,6 +26,13 @@ pub fn setup(wake: &Path) -> io::Result<()> {
     fs::write(home.place().join("init.sh"), init_script())?;
     let line = format!("[ ! -r ~/{PLACE}/init.sh ] || . ~/{PLACE}/init.sh {MARK}");
     let shells = home.change_shells(|text| {
+        // 利用者が自分で足した場所も、そのまま認める。
+        if text
+            .split(|byte| *byte == b'\n')
+            .any(|known| known == line.as_bytes())
+        {
+            return text.to_vec();
+        }
         let mut text = without_mark(text);
         if !text.is_empty() && !text.ends_with(b"\n") {
             text.push(b'\n');

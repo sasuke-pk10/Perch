@@ -5,7 +5,7 @@ mod common;
 
 use std::{path::Path, thread, time::Duration};
 
-use common::{Screen, Terminal, until};
+use common::{Screen, Terminal, press, until};
 use perch_agent::pty;
 use perch_proto::{
     AgentMessage, Answer, Body, DeliveryOutcome, ItemDetail, Selection, SessionActivity,
@@ -272,12 +272,7 @@ fn 画面が期待と違えば書き込まない() {
     terminal.type_in("こんにちは\r");
     let done = screen.item();
     assert_eq!(
-        screen.reply(
-            &done,
-            Answer::Key {
-                key: TerminalKey::Enter
-            }
-        ),
+        screen.reply(&done, press(&done, TerminalKey::Enter)),
         DeliveryOutcome::NotWritten,
         "選択肢が出ていない時のキー"
     );

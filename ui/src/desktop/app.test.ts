@@ -29,4 +29,5 @@ test('同じ名前で動いているものだけに、見分ける手がかり�
   expect(twinHint(here, [here])).toBe('');
   expect(twinHint(here, [here, there])).toBe('~/a/web');
   expect(twinHint(here, [here, { ...twin, cli: 'codex' }])).toBe('Claude Code');
+  expect(twinHint(twin, [here, twin])).toBe('Claude Code 2');
 });

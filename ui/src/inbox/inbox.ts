@@ -126,3 +126,13 @@ function upsert<T extends { id: string }>(list: T[], next: T): T[] {
     ? list.map((entry) => (entry.id === next.id ? next : entry))
     : [...list, next];
 }
+
+/** 選んでいる印や経過時間だけの違いを除いて、同じことを尋ねている画面か。 */
+export function asksSame(one: string[], other: string[]): boolean {
+  const words = (rows: string[]) =>
+    rows
+      .flatMap((row) => row.split(/\s+/))
+      .filter((word) => word && !/^[*❯›>\u2800-\u28ff]+$|^\(?\d[\dhm:.]*[s\d]\)?$/.test(word) || /^\d+$/.test(word))
+      .join(' ');
+  return words(one) === words(other);
+}

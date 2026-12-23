@@ -7,12 +7,13 @@
     inbox: Inbox;
     colors: Record<string, string>;
     label: string;
+    floating: boolean;
     expanded: boolean;
     speed: number;
     look: 'bird' | 'dot';
     onclick: () => void;
   }
-  let { inbox, colors, label, expanded, speed, look, onclick }: Props = $props();
+  let { inbox, colors, label, floating, expanded, speed, look, onclick }: Props = $props();
 
   const pending = $derived(pendingItems(inbox));
   const calling = $derived(pending.some((item) => needsAnswer(item.kind)));
@@ -25,7 +26,7 @@
 </script>
 
 <button
-  class={['band', { wide: label }]}
+  class={['band', { solid: label || floating }]}
   aria-expanded={expanded}
   aria-label="Perch 稼働 {inbox.sessions.length}、未処理 {pending.length}{lost ? '、切断中' : ''}"
   {onclick}
@@ -58,8 +59,8 @@
   .band[aria-expanded='true'] {
     background: color-mix(in srgb, transparent, var(--ink) 8%);
   }
-  /* 伸びた時はタスクバーのアイコンに重なるので、透かさない。 */
-  .band.wide {
+  /* 伸びてタスクバーのアイコンに重なる時と、ほかの窓に重なる時は、透かさない。 */
+  .band.solid {
     background: var(--sky);
   }
   .call {

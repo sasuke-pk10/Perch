@@ -204,7 +204,7 @@ impl Tracker {
             if kept.item.detail == ItemDetail::Waiting
                 && !kept.settled
                 && let Some(Body::Screen { rows: shown }) = &mut kept.item.body
-                && !is_same_screen(shown, rows)
+                && shown != rows
             {
                 *shown = rows.to_vec();
                 changed.push(kept.item.clone());
@@ -548,15 +548,32 @@ impl State {
     }
 }
 
-/// 時計や待ちの印だけが動く画面を、変わったとみなさない。
+/// 経過時間や待ちの印だけが動く画面を、変わったとみなさない。
+/// `build-1` と `build-2` のような違いは見逃さない。
 pub fn is_same_screen(one: &[String], other: &[String]) -> bool {
     let still = |rows: &[String]| {
-        rows.concat()
-            .chars()
-            .filter(|c| !c.is_ascii_digit() && !('\u{2800}'..='\u{28ff}').contains(c))
-            .collect::<String>()
+        rows.iter()
+            .flat_map(|row| row.split_whitespace())
+            .filter(|word| !is_time(word) && !word.chars().all(is_spinner))
+            .collect::<Vec<_>>()
+            .join(" ")
     };
     still(one) == still(other)
+}
+
+fn is_spinner(c: char) -> bool {
+    ('\u{2800}'..='\u{28ff}').contains(&c)
+}
+
+/// `12s` や `1m05s`、`1:23` の形。
+fn is_time(word: &str) -> bool {
+    let word = word.trim_matches(['(', ')', ',', '·', '•']);
+    word.starts_with(|c: char| c.is_ascii_digit())
+        && word.ends_with(|c: char| c.is_ascii_digit() || c == 's')
+        && word.contains(['s', ':'])
+        && word
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, 'h' | 'm' | 's' | ':' | '.'))
 }
 
 fn is_dialog(item: &Item) -> bool {
@@ -618,6 +635,15 @@ mod tests {
         assert_eq!(activity(&tracker), SessionActivity::Waiting);
         tracker.apply(Signal::ToolRan { key: "a".into() });
         assert_eq!(activity(&tracker), SessionActivity::Working);
+    }
+
+    #[test]
+    fn 経過時間だけの違いは同じ画面で_番号の違いは別の画面() {
+        let same = |one: &str, other: &str| is_same_screen(&[one.into()], &[other.into()]);
+        assert!(same("⠋ 待っています (9s)", "⠙ 待っています (1m02s)"));
+        assert!(!same("rm -rf build-1", "rm -rf build-2"));
+        assert!(!same("kill 123", "kill 456"));
+        assert!(!same("chmod 644 a", "chmod 777 a"));
     }
 
     #[test]

@@ -125,8 +125,10 @@ pub enum Answer {
     Text {
         text: String,
     },
+    /// `screen` は、利用者が見て選んだ画面の写し。変わっていたら送らない。
     Key {
         key: TerminalKey,
+        screen: Vec<String>,
     },
 }
 

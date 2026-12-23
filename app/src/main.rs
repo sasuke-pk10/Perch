@@ -175,9 +175,10 @@ fn set_hooks(wsl: State<'_, Wsl>, name: String, cli: String, on: bool) -> Result
 
 #[tauri::command(async)]
 fn install(wsl: State<'_, Wsl>, link: State<'_, Link>, name: String) -> Result<(), String> {
-    wsl.install(&name).map_err(|error| error.to_string())?;
+    let installed = wsl.install(&name);
+    // シェルの設定だけを変えられなかった時も、つなぐ準備はできている。
     link.connect(&name);
-    Ok(())
+    installed.map_err(|error| error.to_string())
 }
 
 #[tauri::command(async)]

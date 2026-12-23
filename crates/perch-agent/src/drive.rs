@@ -43,7 +43,7 @@ pub fn answer(
         started: false,
     };
     match (&item.detail, answer) {
-        (_, Answer::Key { key }) => hand.key(item, *key),
+        (_, Answer::Key { key, screen }) => hand.key(item, *key, screen),
         (ItemDetail::Question { questions }, Answer::Selections { selections }) => {
             match (cli, &questions[..], &selections[..]) {
                 (Cli::Codex, [question], [selection]) => hand.codex_question(question, selection),
@@ -348,13 +348,13 @@ impl Hand<'_> {
         self.wait_for(|now| !is_same_screen(&now.rows, &written.rows))
     }
 
-    fn key(&mut self, item: &Item, key: TerminalKey) -> Pressed {
+    fn key(&mut self, item: &Item, key: TerminalKey, screen: &[String]) -> Pressed {
         let Some(seen) = self.console.look() else {
             return self.give_up();
         };
         match &item.body {
             // 利用者が見た画面と違うなら、見ていないものを決めてしまう。
-            Some(Body::Screen { rows }) if !is_same_screen(rows, &seen.rows) => {
+            Some(Body::Screen { .. }) if !is_same_screen(screen, &seen.rows) => {
                 return self.give_up();
             }
             Some(Body::Screen { .. }) => {}

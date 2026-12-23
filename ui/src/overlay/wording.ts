@@ -28,7 +28,10 @@ export function announcement(items: Item[], projectOf: (item: Item) => string): 
 export function twinHint(session: Session, all: Session[]): string {
   const twins = all.filter(({ id, project }) => id !== session.id && project === session.project);
   if (twins.length === 0) return '';
-  return twins.some(({ cwd }) => cwd === session.cwd) ? cliName[session.cli] : session.cwd;
+  if (!twins.some(({ cwd }) => cwd === session.cwd)) return session.cwd;
+  const alike = all.filter(({ project, cwd, cli }) => project === session.project && cwd === session.cwd && cli === session.cli);
+  const number = alike.length > 1 ? ` ${alike.findIndex(({ id }) => id === session.id) + 1}` : '';
+  return cliName[session.cli] + number;
 }
 
 export function elapsed(from: number, now: number): string {

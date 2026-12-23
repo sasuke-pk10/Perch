@@ -20,9 +20,11 @@
   const place = $derived.by(() => {
     if (!anchor || anchor.covered) return undefined;
     const css = (size: number) => size / devicePixelRatio;
+    const taskbar = css(anchor.taskbar.bottom - anchor.taskbar.top);
     return {
+      floating: taskbar < MIN_HEIGHT / 2,
       right: css(anchor.monitor.right - anchor.right),
-      height: Math.max(MIN_HEIGHT, css(anchor.taskbar.bottom - anchor.taskbar.top)),
+      height: Math.max(MIN_HEIGHT, taskbar),
     };
   });
 
@@ -40,7 +42,7 @@
 </script>
 
 <div class={['slot', { hidden: !place }]} style:right="{place?.right ?? 0}px" style:height="{place?.height ?? MIN_HEIGHT}px">
-  <Perch {link} {host} theme={anchor?.dark ? 'dark' : 'light'} look={settings.look} volume={settings.volume} />
+  <Perch {link} {host} theme={anchor?.dark ? 'dark' : 'light'} look={settings.look} floating={place?.floating} volume={settings.volume} />
 </div>
 
 <style>

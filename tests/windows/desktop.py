@@ -423,6 +423,7 @@ def main(perch):
         finally:
             user32.SetWindowLongPtrW(editor, -16, style)
             user32.ShowWindow(editor, 9)
+            user32.SetWindowPos(editor, 0, 450, 10, 500, 260, 0x0030)
             set_auto_hide(False)
         until(lambda: not hidden(), "全画面を終えても帯が戻らない", 3)
 

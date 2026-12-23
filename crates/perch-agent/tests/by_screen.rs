@@ -8,7 +8,7 @@ use std::{
     process::Command,
 };
 
-use common::{Screen, Terminal};
+use common::{Screen, Terminal, press};
 use perch_proto::{AgentMessage, Answer, Body, DeliveryOutcome, Item, ItemDetail, TerminalKey};
 
 struct Home {
@@ -80,12 +80,7 @@ fn 登録すると質問と完了が届き_矢印や決定のキーで答えら�
     assert_eq!(item.detail, ItemDetail::Waiting);
     assert_eq!(item.summary, "どちらにしますか？");
     assert!(shown(&item).contains("* 乙"));
-    screen.send(
-        &item,
-        Answer::Key {
-            key: TerminalKey::Enter,
-        },
-    );
+    screen.send(&item, press(&item, TerminalKey::Enter));
     let done = screen.wait(|message| match message {
         AgentMessage::ItemChanged { item }
             if item.detail == ItemDetail::Done && item.body.is_some() =>
@@ -121,27 +116,50 @@ fn 登録していなくても_音で呼ばれたら入力待ちとして知ら�
 }
 
 #[test]
+fn 番号だけが違う許可も_別のものとして知らせる() {
+    let home = Home::new("antigravity", "numbers");
+    let (terminal, mut screen) = home.start();
+    terminal.type_in("numbers\r");
+    let first = screen.item();
+    assert_eq!(
+        screen.reply(&first, press(&first, TerminalKey::Enter)),
+        DeliveryOutcome::Delivered
+    );
+    let second = screen.wait(|message| match message {
+        AgentMessage::ItemChanged { item } if item.id != first.id => Some(item),
+        _ => None,
+    });
+    assert!(shown(&second).contains("build-2"));
+}
+
+#[test]
 fn 続けて許可を求められても_見ていないものを認めない() {
     let home = Home::new("antigravity", "twice");
     let (terminal, mut screen) = home.start();
-    let enter = || Answer::Key {
-        key: TerminalKey::Enter,
-    };
+    let enter = |item| press(item, TerminalKey::Enter);
     terminal.type_in("twice\r");
     let first = screen.item();
     assert!(shown(&first).contains("ls"));
-    assert_eq!(screen.reply(&first, enter()), DeliveryOutcome::Delivered);
+    assert_eq!(
+        screen.reply(&first, enter(&first)),
+        DeliveryOutcome::Delivered
+    );
     let second = screen.wait(|message| match message {
         AgentMessage::ItemChanged { item } if item.id != first.id => Some(item),
         _ => None,
     });
     assert!(shown(&second).contains("rm -rf"));
-    assert_eq!(screen.reply(&first, enter()), DeliveryOutcome::NotWritten);
+    assert_eq!(
+        screen.reply(&first, enter(&first)),
+        DeliveryOutcome::NotWritten
+    );
     assert!(!terminal.text().contains("終わりました"));
-    let down = Answer::Key {
-        key: TerminalKey::Down,
-    };
-    screen.send(&second, down);
+    // 1つ目の画面を見て選んだものは、2つ目には使わない。
+    assert_eq!(
+        screen.reply(&second, enter(&first)),
+        DeliveryOutcome::NotWritten
+    );
+    screen.send(&second, press(&second, TerminalKey::Down));
     let moved = screen.item();
     assert_eq!(moved.id, second.id);
     assert!(shown(&moved).contains("* No"), "選んだ位置が写しに出ない");
@@ -175,12 +193,7 @@ fn kiro_の承認待ちに気づき_自動で認められたものは知らせ�
         (&ItemDetail::Waiting, "npm test")
     );
     assert!(shown(&item).contains("Allow shell?"));
-    screen.send(
-        &item,
-        Answer::Key {
-            key: TerminalKey::Enter,
-        },
-    );
+    screen.send(&item, press(&item, TerminalKey::Enter));
     terminal.wait_for("終わりました: permit");
     let next = |id: String| {
         screen.wait(|message| match message {

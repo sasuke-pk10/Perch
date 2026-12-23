@@ -261,3 +261,12 @@ impl Drop for Screen {
         let _ = self.bridge.wait();
     }
 }
+
+/// 見えている写しを確かめて、キーを送る。
+pub fn press(item: &Item, key: perch_proto::TerminalKey) -> Answer {
+    let screen = match &item.body {
+        Some(perch_proto::Body::Screen { rows }) => rows.clone(),
+        _ => Vec::new(),
+    };
+    Answer::Key { key, screen }
+}

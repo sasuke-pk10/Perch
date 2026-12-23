@@ -31,7 +31,7 @@ export type Selection = { optionIndexes: Array<number>, text?: string, };
 
 export type TerminalKey = "up" | "down" | "enter" | "escape";
 
-export type Answer = { "type": "selections", selections: Array<Selection>, } | { "type": "decision", approve: boolean, feedback?: string, } | { "type": "text", text: string, } | { "type": "key", key: TerminalKey, };
+export type Answer = { "type": "selections", selections: Array<Selection>, } | { "type": "decision", approve: boolean, feedback?: string, } | { "type": "text", text: string, } | { "type": "key", key: TerminalKey, screen: Array<string>, };
 
 export type DeliveryOutcome = "delivered" | "unconfirmed" | "draftInTerminal" | "notWritten";
 

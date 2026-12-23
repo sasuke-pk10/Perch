@@ -197,7 +197,7 @@ fn ask(event: &Value) -> Ask {
                 .into_iter()
                 .find_map(|text| first_line(&text).map(str::to_owned))
                 .unwrap_or_else(|| tool.clone());
-            let body = rest(input, &command);
+            let body = rest(&tool, input, &command);
             (ItemDetail::Approval { tool, command }, summary, body)
         }
     };
@@ -236,9 +236,12 @@ fn questions(value: &Value) -> Vec<Question> {
 const SUBJECTS: [&str; 5] = ["command", "file_path", "notebook_path", "url", "query"];
 
 /// 見出しに出ない入力。隠れたまま許可させないよう、すべて本文で見せる。
-fn rest(input: &Value, subject: &str) -> Option<Body> {
+fn rest(tool: &str, input: &Value, subject: &str) -> Option<Body> {
     let mut left = input.as_object()?.clone();
-    left.remove("description");
+    // コマンドの説明は要約に出る。ほかのツールでは、送る内容そのものになりうる。
+    if tool == "Bash" {
+        left.remove("description");
+    }
     let shown = SUBJECTS
         .iter()
         .find(|field| left.get(**field).is_some_and(|value| value == subject))?;
@@ -401,7 +404,7 @@ mod tests {
         assert!(edit.contains("replace_all"), "{edit}");
         let post = body(
             "mcp__web__post",
-            json!({ "url": "https://a", "body": "秘密" }),
+            json!({ "url": "https://a", "description": "題\n秘密" }),
         );
         assert!(
             post.contains("秘密") && !post.contains("https://a"),

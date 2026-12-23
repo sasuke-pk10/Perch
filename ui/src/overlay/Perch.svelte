@@ -26,8 +26,10 @@
     look?: 'bird' | 'dot';
     speed?: number;
     volume?: number;
+    /** タスクバーの上でなく、ほかの窓の上に浮かんでいるか。 */
+    floating?: boolean;
   }
-  let { link, host, theme = 'light', look = 'bird', speed: chosenSpeed = 1, volume = 0.5 }: Props = $props();
+  let { link, host, theme = 'light', look = 'bird', speed: chosenSpeed = 1, volume = 0.5, floating = false }: Props = $props();
   // svelte-ignore state_referenced_locally
   provideHost(host);
   const speed = $derived(prefersReducedMotion.current ? 0 : chosenSpeed);
@@ -268,7 +270,7 @@
         {/if}
       </section>
     {/if}
-    <Band {inbox} {colors} {label} {speed} {look} expanded={listOpen} onclick={clickBand} />
+    <Band {floating} {inbox} {colors} {label} {speed} {look} expanded={listOpen} onclick={clickBand} />
   </div>
   <span class="live" role="status">{label}</span>
   <span class="live">未処理 {pendingCount}</span>

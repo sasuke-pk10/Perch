@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Answer, Item, Selection, TerminalKey } from '../inbox/protocol';
+  import { asksSame } from '../inbox/inbox';
   import type { Draft } from './drafts';
 
   interface Props {
@@ -77,6 +78,22 @@
     sendText();
   }
 
+  /** 利用者が確かめた画面。自分のキー以外で尋ねる内容が変わったら、もう一度確かめてもらう。 */
+  const screen = $derived(item.body?.type === 'screen' ? item.body.rows : []);
+  // svelte-ignore state_referenced_locally
+  let confirmed = $state.raw(screen);
+  let pressed = false;
+  const isNew = $derived(!asksSame(confirmed, screen));
+  $effect(() => {
+    if (!enabled || !pressed) return;
+    pressed = false;
+    confirmed = screen;
+  });
+  function press(key: TerminalKey) {
+    pressed = true;
+    onanswer({ type: 'key', key, screen });
+  }
+
   const keys: [TerminalKey, string][] = [
     ['up', '↑'],
     ['down', '↓'],
@@ -119,9 +136,14 @@
 
   {#if item.kind === 'waiting'}
     <div class="keys" role="group" aria-label="端末へキーを送る">
-      {#each keys as [key, label] (key)}
-        <button class="act" disabled={!enabled} onclick={() => onanswer({ type: 'key', key })}>{label}</button>
-      {/each}
+      {#if isNew}
+        <span>端末の画面が変わりました。</span>
+        <button class="act" onclick={() => (confirmed = screen)}>いまの画面を確かめた</button>
+      {:else}
+        {#each keys as [key, label] (key)}
+          <button class="act" disabled={!enabled} onclick={() => press(key)}>{label}</button>
+        {/each}
+      {/if}
     </div>
   {/if}
 

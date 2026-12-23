@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { canReply, disconnected, emptyInbox, pendingItems, receive, replySent, type Inbox } from './inbox';
+import { asksSame, canReply, disconnected, emptyInbox, pendingItems, receive, replySent, type Inbox } from './inbox';
 import { PROTOCOL_VERSION, type AgentMessage, type Answer, type Item, type Session } from './protocol';
 
 const session: Session = { id: 's1', cli: 'claude', project: 'perch', cwd: '~/perch', activity: 'waiting' };
@@ -51,7 +51,7 @@ describe('返答', () => {
   });
 
   test('キーは届いても未処理に残り、続けて送れる', () => {
-    const inbox = receive(replySent(connected(item), 'r1', 'a1', { type: 'key', key: 'down' }), {
+    const inbox = receive(replySent(connected(item), 'r1', 'a1', { type: 'key', key: 'down', screen: [] }), {
       type: 'delivery', replyId: 'r1', itemId: 'a1', outcome: 'delivered',
     });
     expect(ids(inbox)).toEqual(['a1']);
@@ -100,4 +100,10 @@ describe('接続', () => {
     expect(inbox.connection).toBe('incompatible');
     expect(ids(inbox)).toEqual([]);
   });
+});
+
+test('選んだ位置や経過時間が動いただけなら、同じことを尋ねている', () => {
+  expect(asksSame(['rm a', '* Yes', '  No', '⠋ (9s)'], ['rm a', '  Yes', '* No', '⠙ (12s)'])).toBe(true);
+  expect(asksSame(['rm build-1', '* Yes'], ['rm build-2', '* Yes'])).toBe(false);
+  expect(asksSame(['kill 12'], ['kill 34'])).toBe(false);
 });
