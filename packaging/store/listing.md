@@ -14,10 +14,12 @@ Partner Center の画面ごとに、そのまま写せる形で置く。
 
 | 項目 | 値 |
 | --- | --- |
-| カテゴリ | 開発者ツール |
+| カテゴリ | 開発者ツール（下位分類は Utilities） |
 | 個人情報を扱うか | はい（この PC の中だけで扱う。デスクトップアプリは方針の提示が必須） |
 | プライバシーポリシー | https://github.com/sasuke-pk10/Perch/blob/main/packaging/store/privacy.md |
+| Web サイト | https://github.com/sasuke-pk10/Perch |
 | サポート | https://github.com/sasuke-pk10/Perch/issues |
+| OneDrive への自動バックアップ | 許可しない（プライバシーポリシーの「この PC の中だけ」に合わせる） |
 
 ## 年齢区分
 
@@ -64,6 +66,8 @@ AI エージェント / ターミナル / WSL / 通知 / 開発 / タスクバ�
 `dist/store/` に置く。CI の `store` から受け取る（1366×768 以上の PNG）。エージェントは代役で、画面は本物の Perchlet。
 
 ## 審査する人への説明（英語）
+
+Partner Center の欄は、手順2のコマンドを含む文を保存できない（403）。欄にはコマンドを省いた文を入れ、手順2はこのページへ案内した。
 
 > Perchlet is a companion for command-line AI coding agents that run inside WSL 2. It needs WSL 2 with a Linux distribution (for example `wsl --install Ubuntu`).
 >

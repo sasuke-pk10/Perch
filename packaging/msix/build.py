@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Mac で MSIX を作る。追加の道具は要らない。署名は Store が行うので、ここではしない。
 
-使い方: python3 build.py <Perch.exe と resources のあるフォルダー> <出力する .msix>
+使い方: python3 build.py <Perch.exe と resources のあるフォルダー> <出力する .msix か、置くフォルダー>
+
+フォルダーを渡すと、版ごとに残せるように Perchlet-v<版>-store-x64.msix という名前で置く。
 
 同じ入力からは同じファイルができる。CI は同じ手順で作ったものを Windows に導入して確かめるので、
 SHA-256 が一致すれば、手元のものも確かめたものと同じ中身だと分かる。
@@ -21,11 +23,14 @@ BLOCK = 64 * 1024
 TYPES = {"exe": "application/x-msdownload", "png": "image/png", "xml": "application/vnd.ms-appx.manifest+xml"}
 
 
+def app_version():
+    return re.search(r'^version = "(\d+\.\d+\.\d+)"', (HERE.parent.parent / "Cargo.toml").read_text("utf-8"), re.M)[1]
+
+
 def manifest():
     identity = json.loads((HERE / "identity.json").read_text("utf-8"))
-    version = re.search(r'^version = "(\d+\.\d+\.\d+)"', (HERE.parent.parent / "Cargo.toml").read_text("utf-8"), re.M)[1]
     text = (HERE / "AppxManifest.xml").read_text("utf-8")
-    for name, value in {**identity, "version": f"{version}.0"}.items():
+    for name, value in {**identity, "version": f"{app_version()}.0"}.items():
         text = text.replace("{{" + name + "}}", escape(value, {'"': "&quot;"}))
     assert "{{" not in re.sub(r"<!--.*?-->", "", text, flags=re.S), "埋まっていない項目がある"
     return text.encode()
@@ -56,6 +61,8 @@ def content_types(files):
 
 
 def main(source, target):
+    if target.is_dir():
+        target /= f"Perchlet-v{app_version()}-store-x64.msix"
     files = {"Perch.exe": (source / "Perch.exe").read_bytes()}
     assert files["Perch.exe"][:2] == b"MZ", "Perch.exe が Windows の実行ファイルでない"
     for name in ("perch-aarch64", "perch-x86_64"):
