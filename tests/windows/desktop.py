@@ -262,7 +262,7 @@ def main(perch):
     terminal_process = subprocess.Popen(
         ["conhost.exe", "wsl.exe", "-d", DISTRO, "--cd", "~/shop", "--exec", "bash", "-ic", "claude; exec bash"]
     )
-    terminal = until(lambda: next((w for w in [window_titled("shop"), window_titled("wsl"), window_titled("claude")] if w), None), "ターミナルが開かない")
+    terminal = until(lambda: next((w for w in map(window_titled, ("shop", "conhost", "claude")) if w), None), "ターミナルが開かない")
 
     def type_in_terminal(text):
         activate(terminal)
