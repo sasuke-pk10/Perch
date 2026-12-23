@@ -1,0 +1,420 @@
+//! 返答を、CLI の画面を確かめながらキー操作へ変える。
+//! 画面が思ったとおりでなければ書き込まない。
+
+use std::{
+    thread,
+    time::{Duration, Instant},
+};
+
+use perch_proto::{
+    Answer, Body, Cli, DeliveryOutcome, Item, ItemDetail, Question, Selection, TerminalKey,
+};
+
+use crate::{
+    control::{Refusal, Reply},
+    inject::{self, Step},
+    menu::{Menu, region, squeeze},
+    screen::Snapshot,
+    signal::first_line,
+};
+
+const SCREEN_WITHIN: Duration = Duration::from_secs(2);
+const STAYS_FOR: Duration = Duration::from_millis(600);
+const LOOK_EVERY: Duration = Duration::from_millis(30);
+
+pub trait Console {
+    fn look(&self) -> Option<Snapshot>;
+    fn write(&self, steps: Vec<Step>, keep_draft: bool) -> Reply;
+}
+
+/// 書き込めたら Ok。届いたかどうかは、呼び出し側が別に確かめる。
+pub fn answer(
+    console: &dyn Console,
+    cli: Cli,
+    item: &Item,
+    answer: &Answer,
+) -> Result<(), DeliveryOutcome> {
+    let mut hand = Hand {
+        console,
+        started: false,
+    };
+    match (&item.detail, answer) {
+        (_, Answer::Key { key }) => hand.key(item, *key),
+        (ItemDetail::Question { questions }, Answer::Selections { selections }) => {
+            hand.questions(questions, selections)
+        }
+        (ItemDetail::Approval { .. }, Answer::Decision { approve, feedback }) => {
+            hand.approval(cli, item, *approve, feedback.as_deref())
+        }
+        (ItemDetail::Plan, Answer::Decision { approve, feedback }) => {
+            hand.plan(cli, item, *approve, feedback.as_deref())
+        }
+        (ItemDetail::Done | ItemDetail::Error | ItemDetail::Waiting, Answer::Text { text }) => {
+            hand.text(text)
+        }
+        _ => Err(DeliveryOutcome::NotWritten),
+    }
+}
+
+/// この項目の選択肢が、いま画面に出ているか。
+pub fn is_shown(cli: Cli, item: &Item, rows: &[String]) -> bool {
+    let Some(menu) = Menu::read(rows) else {
+        return false;
+    };
+    match &item.detail {
+        ItemDetail::Question { questions } => {
+            (questions.len() > 1 && submit(&menu).is_some())
+                || questions
+                    .iter()
+                    .any(|question| shows_question(rows, &menu, question))
+        }
+        ItemDetail::Approval { tool, command } => {
+            approve_once(cli, &menu).is_some()
+                && squeeze(&region(rows).concat()).contains(&landmark(tool, command))
+        }
+        ItemDetail::Plan => approve_plan(cli, &menu).is_some(),
+        ItemDetail::Waiting | ItemDetail::Done | ItemDetail::Error => false,
+    }
+}
+
+struct Hand<'a> {
+    console: &'a dyn Console,
+    /// 1文字でも書き込んだか。以後の失敗は「書き込んでいない」とは言えない。
+    started: bool,
+}
+
+type Pressed<T = ()> = Result<T, DeliveryOutcome>;
+
+impl Hand<'_> {
+    fn questions(&mut self, questions: &[Question], selections: &[Selection]) -> Pressed {
+        if questions.len() != selections.len() || questions.is_empty() {
+            return self.give_up();
+        }
+        let single = questions.len() == 1;
+        for (question, selection) in questions.iter().zip(selections) {
+            let menu = self
+                .expect(|rows, menu| shows_question(rows, menu, question).then(|| menu.clone()))?;
+            let text = selection
+                .text
+                .as_deref()
+                .filter(|text| !text.trim().is_empty());
+            let own = question.options.len();
+            let has_own = menu
+                .choices
+                .get(own)
+                .is_some_and(|choice| choice.label.starts_with("Type something"));
+            let wanted: Vec<usize> = selection
+                .option_indexes
+                .iter()
+                .map(|index| *index as usize)
+                .collect();
+            if wanted.iter().any(|index| *index >= own) || (text.is_some() && !has_own) {
+                return self.give_up();
+            }
+            if question.multi_select {
+                self.check(question, &menu, &wanted)?;
+                match text {
+                    Some(text) => {
+                        self.digit(own)?;
+                        self.fill(own, text)?;
+                        self.expect(|_, menu| menu.cursor.is_none().then_some(()))?;
+                        self.press(b"\r")?;
+                    }
+                    None if single || menu.cursor.is_none() => {
+                        if menu.cursor.is_some() {
+                            self.press(b"\x1b[C")?;
+                        }
+                        self.expect(|_, menu| menu.cursor.is_none().then_some(()))?;
+                        self.press(b"\r")?;
+                    }
+                    None => self.press(b"\x1b[C")?,
+                }
+            } else if let Some(text) = text {
+                self.digit(own)?;
+                self.expect(|_, menu| (menu.cursor == Some(own)).then_some(()))?;
+                self.fill(own, text)?;
+            } else if let [index] = wanted[..] {
+                self.digit(index)?;
+                self.confirm_if_needed(question, index)?;
+            } else {
+                return self.give_up();
+            }
+        }
+        if !single {
+            let position = self.expect(|_, menu| submit(menu))?;
+            self.digit(position)?;
+        }
+        Ok(())
+    }
+
+    fn check(&mut self, question: &Question, menu: &Menu, wanted: &[usize]) -> Pressed {
+        for index in 0..question.options.len() {
+            let want = Some(wanted.contains(&index));
+            match menu.choices[index].checked {
+                None => return self.give_up(),
+                now if now == want => {}
+                _ => {
+                    self.digit(index)?;
+                    self.expect(|_, menu| {
+                        (menu.choices.get(index)?.checked == want).then_some(())
+                    })?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 番号で選んでも決まらず、カーソルだけが動く表示がある。
+    fn confirm_if_needed(&mut self, question: &Question, index: usize) -> Pressed {
+        let until = Instant::now() + STAYS_FOR;
+        loop {
+            let Some(seen) = self.console.look() else {
+                return self.give_up();
+            };
+            let stays =
+                Menu::read(&seen.rows).filter(|menu| shows_question(&seen.rows, menu, question));
+            match stays {
+                None => return Ok(()),
+                Some(menu) if Instant::now() >= until => {
+                    return if menu.cursor == Some(index) {
+                        self.press(b"\r")
+                    } else {
+                        self.give_up()
+                    };
+                }
+                Some(_) => thread::sleep(LOOK_EVERY),
+            }
+        }
+    }
+
+    fn approval(
+        &mut self,
+        cli: Cli,
+        item: &Item,
+        approve: bool,
+        feedback: Option<&str>,
+    ) -> Pressed {
+        let menu = self.shown(cli, item)?;
+        if approve {
+            return match approve_once(cli, &menu) {
+                Some(position) => self.digit(position),
+                None => self.give_up(),
+            };
+        }
+        let Some(position) = menu.position(|label| label == "No") else {
+            return self.give_up();
+        };
+        let Some(feedback) = feedback.filter(|text| !text.trim().is_empty()) else {
+            return self.digit(position);
+        };
+        for _ in menu.cursor.unwrap_or(0)..position {
+            self.press(b"\x1b[B")?;
+        }
+        self.expect(|_, menu| (menu.cursor == Some(position)).then_some(()))?;
+        self.press(b"\t")?;
+        self.expect(|_, menu| {
+            menu.choices
+                .get(position)?
+                .label
+                .starts_with("No, and tell")
+                .then_some(())
+        })?;
+        self.fill(position, feedback)
+    }
+
+    fn plan(&mut self, cli: Cli, item: &Item, approve: bool, feedback: Option<&str>) -> Pressed {
+        let menu = self.shown(cli, item)?;
+        if approve {
+            return match approve_plan(cli, &menu) {
+                Some(position) => self.digit(position),
+                None => self.give_up(),
+            };
+        }
+        let Some(feedback) = feedback.filter(|text| !text.trim().is_empty()) else {
+            return self.press(b"\x1b");
+        };
+        match menu.position(|label| label.starts_with("Tell Claude what to change")) {
+            Some(position) => {
+                self.digit(position)?;
+                self.expect(|_, menu| (menu.cursor == Some(position)).then_some(()))?;
+                self.fill(position, feedback)
+            }
+            None => self.give_up(),
+        }
+    }
+
+    fn text(&mut self, text: &str) -> Pressed {
+        let Some(seen) = self.console.look() else {
+            return self.give_up();
+        };
+        // 選択肢が出ている時に文章を送ると、別の質問に答えてしまう。
+        if text.trim().is_empty() || Menu::read(&seen.rows).is_some() {
+            return self.give_up();
+        }
+        self.paste(text, true)?;
+        // CLI が忙しいと本文と Enter がまとまって届き、送信にならない。
+        let until = Instant::now() + SCREEN_WITHIN;
+        while Instant::now() < until
+            && !self
+                .console
+                .look()
+                .is_some_and(|seen| is_typed(&seen, text))
+        {
+            thread::sleep(LOOK_EVERY);
+        }
+        self.enter()
+    }
+
+    fn key(&mut self, item: &Item, key: TerminalKey) -> Pressed {
+        let Some(seen) = self.console.look() else {
+            return self.give_up();
+        };
+        let has_screen = matches!(item.body, Some(Body::Screen { .. }));
+        if !has_screen && Menu::read(&seen.rows).is_none() {
+            return self.give_up();
+        }
+        self.write(inject::key(key, seen.modes), false)
+    }
+
+    fn shown(&mut self, cli: Cli, item: &Item) -> Pressed<Menu> {
+        self.expect(|rows, menu| is_shown(cli, item, rows).then(|| menu.clone()))
+    }
+
+    fn fill(&mut self, position: usize, text: &str) -> Pressed {
+        self.paste(text, false)?;
+        // 選択肢の行に出るのは、書いた文の1行目だけ。
+        let first = first_line(text).unwrap_or_default();
+        let start: String = squeeze(first).chars().take(8).collect();
+        self.expect(|_, menu| {
+            squeeze(&menu.choices.get(position)?.label)
+                .contains(&start)
+                .then_some(())
+        })?;
+        self.enter()
+    }
+
+    fn paste(&mut self, text: &str, keep_draft: bool) -> Pressed {
+        let Some(seen) = self.console.look() else {
+            return self.give_up();
+        };
+        match inject::text(text, false, seen.modes) {
+            Ok(steps) => self.write(steps, keep_draft),
+            Err(inject::CannotPaste) => self.give_up(),
+        }
+    }
+
+    fn enter(&mut self) -> Pressed {
+        self.write(inject::enter(), false)
+    }
+
+    fn digit(&mut self, position: usize) -> Pressed {
+        // 10番目からは、1文字目が別の選択肢を選んでしまう。
+        if position >= 9 {
+            return self.give_up();
+        }
+        self.press((position + 1).to_string().as_bytes())
+    }
+
+    fn press(&mut self, bytes: &[u8]) -> Pressed {
+        self.write(
+            vec![Step {
+                wait: Duration::ZERO,
+                bytes: bytes.to_vec(),
+            }],
+            false,
+        )
+    }
+
+    fn write(&mut self, steps: Vec<Step>, keep_draft: bool) -> Pressed {
+        match self.console.write(steps, keep_draft) {
+            Reply::Written => {
+                self.started = true;
+                Ok(())
+            }
+            Reply::Refused {
+                reason: Refusal::DraftInTerminal,
+            } if !self.started => Err(DeliveryOutcome::DraftInTerminal),
+            Reply::Refused { .. } => self.give_up(),
+            _ => Err(DeliveryOutcome::Unconfirmed),
+        }
+    }
+
+    /// 期待する選択肢が画面に出るまで待つ。
+    fn expect<T>(&mut self, wanted: impl Fn(&[String], &Menu) -> Option<T>) -> Pressed<T> {
+        let until = Instant::now() + SCREEN_WITHIN;
+        loop {
+            let found = self
+                .console
+                .look()
+                .and_then(|seen| Menu::read(&seen.rows).and_then(|menu| wanted(&seen.rows, &menu)));
+            if let Some(found) = found {
+                return Ok(found);
+            }
+            if Instant::now() >= until {
+                return self.give_up();
+            }
+            thread::sleep(LOOK_EVERY);
+        }
+    }
+
+    fn give_up<T>(&self) -> Pressed<T> {
+        Err(if self.started {
+            DeliveryOutcome::Unconfirmed
+        } else {
+            DeliveryOutcome::NotWritten
+        })
+    }
+}
+
+fn shows_question(rows: &[String], menu: &Menu, question: &Question) -> bool {
+    let same = |shown: &str, label: &str| {
+        let (shown, label) = (squeeze(shown), squeeze(label));
+        !shown.is_empty() && (label.starts_with(&shown) || shown.starts_with(&label))
+    };
+    menu.choices.len() >= question.options.len()
+        && question
+            .options
+            .iter()
+            .zip(&menu.choices)
+            .all(|(option, choice)| same(&choice.label, &option.label))
+        && squeeze(&region(rows).concat()).contains(&squeeze(&question.text))
+}
+
+fn submit(menu: &Menu) -> Option<usize> {
+    menu.position(|label| label == "Submit answers")
+}
+
+/// 今回だけの許可。以後も許す選択肢とは、文言が完全に一致するかで分ける。
+fn approve_once(cli: Cli, menu: &Menu) -> Option<usize> {
+    match cli {
+        Cli::Claude => menu.position(|label| label == "Yes"),
+        Cli::Antigravity | Cli::Codex | Cli::Kiro => None,
+    }
+}
+
+/// 計画だけを認め、その後の編集は1つずつ確かめる。
+fn approve_plan(cli: Cli, menu: &Menu) -> Option<usize> {
+    match cli {
+        Cli::Claude => menu.position(|label| label == "Yes, manually approve edits"),
+        Cli::Antigravity | Cli::Codex | Cli::Kiro => None,
+    }
+}
+
+/// 画面の承認が、この項目のものだと見分けるための目印。
+fn landmark(tool: &str, command: &str) -> String {
+    let mark = if command.starts_with('{') {
+        tool.rsplit("__").next().unwrap_or(tool)
+    } else if tool != "Bash" && command.starts_with('/') {
+        command.rsplit('/').next().unwrap_or(command)
+    } else {
+        command
+    };
+    squeeze(mark).chars().take(24).collect()
+}
+
+fn is_typed(seen: &Snapshot, text: &str) -> bool {
+    let screen = squeeze(&seen.rows.concat());
+    let text: Vec<char> = squeeze(text).chars().collect();
+    let end: String = text[text.len().saturating_sub(8)..].iter().collect();
+    screen.contains(&end) || screen.contains("[Pastedtext")
+}

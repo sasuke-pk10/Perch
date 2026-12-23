@@ -49,6 +49,9 @@ export function receive(inbox: Inbox, message: AgentMessage): Inbox {
       return withItems(inbox, inbox.items.filter((item) => item.id !== message.itemId));
     case 'delivery':
       return settleDelivery(inbox, message.itemId, message.replyId, message.outcome);
+    // どの窓で作業しているかの記録に使うもので、受信箱の中身は変わらない。
+    case 'submitted':
+      return inbox;
   }
 }
 

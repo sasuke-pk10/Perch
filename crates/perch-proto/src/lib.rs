@@ -171,6 +171,10 @@ pub enum AgentMessage {
         item_id: String,
         outcome: DeliveryOutcome,
     },
+    /// 利用者が端末で Enter を押した。Perch からの返答では流れない。
+    Submitted {
+        session_id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

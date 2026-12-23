@@ -1,0 +1,162 @@
+//! CLI の画面から、番号つきの選択肢を読み取る。
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choice {
+    pub label: String,
+    /// 複数選択の時だけ、印が付いているか。
+    pub checked: Option<bool>,
+}
+
+/// `choices[0]` が画面の「1.」に当たる。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Menu {
+    pub choices: Vec<Choice>,
+    /// カーソルが選択肢の上にある時の位置。Submit などの上なら None。
+    pub cursor: Option<usize>,
+}
+
+impl Menu {
+    /// 画面の一番下にある選択肢を読む。会話の中の番号つきの文章は選ばない。
+    pub fn read(rows: &[String]) -> Option<Self> {
+        let mut choices = Vec::new();
+        let mut cursor = None;
+        let mut marked = false;
+        let mut expected = None;
+        for row in region(rows).iter().rev() {
+            marked |= row.trim_start().starts_with(MARKS);
+            let Some((number, label)) = numbered(row) else {
+                continue;
+            };
+            if expected.is_some_and(|expected| expected != number) {
+                continue;
+            }
+            if row.trim_start().starts_with(MARKS) {
+                cursor = Some(number - 1);
+            }
+            choices.push(choice(label));
+            expected = Some(number - 1);
+            if number == 1 {
+                break;
+            }
+        }
+        choices.reverse();
+        (choices.len() >= 2 && expected == Some(0) && marked).then_some(Self { choices, cursor })
+    }
+
+    pub fn position(&self, accept: impl Fn(&str) -> bool) -> Option<usize> {
+        let mut found = self
+            .choices
+            .iter()
+            .enumerate()
+            .filter(|(_, choice)| accept(&choice.label))
+            .map(|(index, _)| index);
+        let first = found.next()?;
+        // 2つ以上当てはまるなら、どちらを指すか決められない。
+        found.next().is_none().then_some(first)
+    }
+}
+
+/// 入力欄や過去の発言は行頭から始まる。それより下だけが、いま出ている選択肢になりうる。
+pub fn region(rows: &[String]) -> &[String] {
+    let start = rows
+        .iter()
+        .rposition(|row| row.starts_with(MARKS) && numbered(row).is_none())
+        .map_or(0, |row| row + 1);
+    &rows[start..]
+}
+
+const MARKS: [char; 2] = ['❯', '›'];
+
+fn numbered(row: &str) -> Option<(usize, &str)> {
+    let row = row.trim_start().trim_start_matches(MARKS).trim_start();
+    let (number, label) = row.split_once(". ")?;
+    let number = number.parse().ok().filter(|number| *number > 0)?;
+    Some((number, label.trim()))
+}
+
+fn choice(label: &str) -> Choice {
+    let boxed = label
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once(']'))
+        .filter(|(mark, _)| mark.chars().count() == 1);
+    match boxed {
+        Some((mark, label)) => Choice {
+            label: label.trim().to_owned(),
+            checked: Some(mark != " "),
+        },
+        None => Choice {
+            label: label.to_owned(),
+            checked: None,
+        },
+    }
+}
+
+/// 折り返しや切り詰めの違いを除いて、画面の表示と元の文を比べるための形。
+pub fn squeeze(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '│' | '…'))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(screen: &str) -> Option<Menu> {
+        Menu::read(&screen.lines().map(str::to_owned).collect::<Vec<_>>())
+    }
+
+    fn labels(menu: &Menu) -> Vec<&str> {
+        menu.choices
+            .iter()
+            .map(|choice| choice.label.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn 説明文の行をはさんだ選択肢を読む() {
+        let menu =
+            read("  好きな果物は？\n    1. りんご\n       赤い\n  ❯ 2. ぶどう\n    3. Type something else\n  ↑/↓ to navigate")
+                .unwrap();
+        assert_eq!(labels(&menu), ["りんご", "ぶどう", "Type something else"]);
+        assert_eq!(menu.cursor, Some(1));
+    }
+
+    #[test]
+    fn 複数選択の印と_選択肢の外にあるカーソルを読む() {
+        let menu = read("    1. [✔] 開発\n    2. [ ] 検証\n  ❯    Submit\n").unwrap();
+        assert_eq!(
+            menu.choices
+                .iter()
+                .map(|choice| choice.checked)
+                .collect::<Vec<_>>(),
+            [Some(true), Some(false)]
+        );
+        assert_eq!(menu.cursor, None);
+    }
+
+    #[test]
+    fn 計画の中の番号つきの手順は選択肢に混ぜない() {
+        let menu = read(
+            "   1. README に追記\n   2. 確認\n   Would you like to proceed?\n   ❯ 1. Yes, and use auto mode\n     2. Yes, manually approve edits",
+        )
+        .unwrap();
+        assert_eq!(
+            labels(&menu),
+            ["Yes, and use auto mode", "Yes, manually approve edits"]
+        );
+    }
+
+    #[test]
+    fn 会話の中の箇条書きは選択肢とみなさない() {
+        assert_eq!(read("❯ 1. これをして\n  2. あれをして\n⏺ 了解\n❯\n"), None);
+        assert_eq!(read("⏺ 手順です\n  1. 開く\n  2. 閉じる\n❯ \n"), None);
+        assert_eq!(read("  1. 開く\n  2. 閉じる\n"), None);
+    }
+
+    #[test]
+    fn 行頭に印が付く選択肢も読む() {
+        let menu = read("  Allow command?\n› 1. Yes, proceed (y)\n  2. No (esc)\n").unwrap();
+        assert_eq!(menu.cursor, Some(0));
+    }
+}

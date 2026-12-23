@@ -1,156 +1,34 @@
 //! 本物の疑似端末の中で `perch wrap` を動かし、外から見える振る舞いを確かめる。
 
 use std::{
-    ffi::{CString, OsString},
     fs,
     io::{BufRead, BufReader, Write},
     os::{
-        fd::{AsRawFd, FromRawFd, OwnedFd},
+        fd::AsRawFd,
         unix::{fs::PermissionsExt, net::UnixStream},
     },
-    path::PathBuf,
     process::Command,
-    ptr,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU32, Ordering},
-    },
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-use perch_proto::TerminalKey;
+use perch_proto::{AgentMessage, TerminalKey};
 
+mod common;
+
+use common::{PATIENCE, Terminal};
 use perch_agent::{
     control::{Refusal, Reply, Request},
     pty::{self, Change},
     screen::Size,
 };
 
-const PATIENCE: Duration = Duration::from_secs(10);
-
-struct Terminal {
-    child: pty::Child,
-    seen: Arc<Mutex<Vec<u8>>>,
-    dir: PathBuf,
-}
-
-impl Terminal {
-    fn open(command: &[&str], env: &[(&str, &str)]) -> Self {
-        // 裏で動かしたテストは SIGINT を無視する設定を受け継ぎ、sh の trap が効かない。
-        unsafe { libc::signal(libc::SIGINT, libc::SIG_DFL) };
-        static COUNT: AtomicU32 = AtomicU32::new(0);
-        let count = COUNT.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("perch-{}-{count}", std::process::id()));
-        let mut full: Vec<OsString> = vec![env!("CARGO_BIN_EXE_perch").into(), "wrap".into()];
-        full.extend(command.iter().map(Into::into));
-        let mut vars = vec![
-            ("PERCH_RUNTIME_DIR", dir.clone().into_os_string()),
-            ("PERCH_OFF", "".into()),
-        ];
-        vars.extend(env.iter().map(|(name, value)| (*name, value.into())));
-        Self::watch(
-            pty::spawn(&full, &vars, Size { rows: 24, cols: 80 }, None, true).unwrap(),
-            dir,
-        )
-    }
-
-    /// シェルを挟まず、端末アプリが直接 perch を起動した状態。
-    fn without_shell(script: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("perch-{}-direct", std::process::id()));
-        let command = [
-            "/usr/bin/env",
-            "PERCH_OFF=",
-            &format!("PERCH_RUNTIME_DIR={}", dir.display()),
-            env!("CARGO_BIN_EXE_perch"),
-            "wrap",
-            "sh",
-            "-c",
-            script,
-        ]
-        .map(|arg| CString::new(arg).unwrap());
-        let mut args: Vec<_> = command.iter().map(|arg| arg.as_ptr()).collect();
-        args.push(ptr::null());
-        let mut master = -1;
-        let pid = unsafe {
-            libc::forkpty(
-                &mut master,
-                ptr::null_mut(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-            )
-        };
-        if pid == 0 {
-            unsafe {
-                libc::execv(args[0], args.as_ptr());
-                libc::_exit(127);
-            }
-        }
-        assert!(pid > 0);
-        let master = unsafe { OwnedFd::from_raw_fd(master) };
-        Self::watch(pty::Child { pid, master }, dir)
-    }
-
-    fn watch(child: pty::Child, dir: PathBuf) -> Self {
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let (fd, sink) = (child.master.try_clone().unwrap(), seen.clone());
-        thread::spawn(move || {
-            let mut buffer = [0; 65536];
-            while let Ok(count @ 1..) = pty::read(fd.as_raw_fd(), &mut buffer) {
-                sink.lock().unwrap().extend(&buffer[..count]);
-            }
-        });
-        Self { child, seen, dir }
-    }
-
-    fn sh(script: &str) -> Self {
-        Self::open(&["sh", "-c", script], &[])
-    }
-
-    fn text(&self) -> String {
-        String::from_utf8_lossy(&self.seen.lock().unwrap()).into_owned()
-    }
-
-    fn wait_for(&self, what: &str) {
-        until(|| self.text().contains(what).then_some(()))
-            .unwrap_or_else(|| panic!("「{what}」が出ない: {}", self.text()));
-    }
-
-    fn type_in(&self, text: &str) {
-        assert_eq!(
-            pty::write(self.child.master.as_raw_fd(), text.as_bytes()).unwrap(),
-            text.len()
-        );
-    }
-
-    fn change(&self) -> Change {
-        until(|| pty::poll_child(self.child.pid).unwrap())
-            .unwrap_or_else(|| panic!("終わらない: {}", self.text()))
-    }
-
-    fn exit_code(&self) -> u8 {
-        match self.change() {
-            Change::Exited(code) => code,
-            Change::Stopped => panic!("止まっている"),
-        }
-    }
-
-    fn connect(&self) -> Control {
-        let socket = until(|| fs::read_dir(&self.dir).ok()?.next()?.ok()).expect("ソケットがない");
-        let stream = UnixStream::connect(socket.path()).unwrap();
-        stream.set_read_timeout(Some(PATIENCE)).unwrap();
-        Control {
-            replies: BufReader::new(stream.try_clone().unwrap()),
-            stream,
-        }
-    }
-}
-
-impl Drop for Terminal {
-    fn drop(&mut self) {
-        pty::signal(&self.child, libc::SIGHUP);
-        pty::signal(&self.child, libc::SIGCONT);
-        let _ = fs::remove_dir_all(&self.dir);
+fn connect(terminal: &Terminal) -> Control {
+    let stream = UnixStream::connect(terminal.socket("sock")).unwrap();
+    stream.set_read_timeout(Some(PATIENCE)).unwrap();
+    Control {
+        replies: BufReader::new(stream.try_clone().unwrap()),
+        stream,
     }
 }
 
@@ -164,7 +42,7 @@ impl Control {
         writeln!(self.stream, "{}", serde_json::to_string(request).unwrap()).unwrap();
     }
 
-    fn receive(&mut self) -> Reply {
+    fn receive<T: serde::de::DeserializeOwned>(&mut self) -> T {
         let mut line = String::new();
         self.replies.read_line(&mut line).unwrap();
         serde_json::from_str(&line).unwrap()
@@ -174,17 +52,6 @@ impl Control {
         self.send(request);
         self.receive()
     }
-}
-
-fn until<T>(mut check: impl FnMut() -> Option<T>) -> Option<T> {
-    let deadline = Instant::now() + PATIENCE;
-    while Instant::now() < deadline {
-        if let Some(value) = check() {
-            return Some(value);
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    None
 }
 
 fn text(text: &str) -> Request {
@@ -268,7 +135,7 @@ fn 画面の大きさの変更が届く() {
     terminal.wait_for("50 132");
     let long = format!("{:0100}", 7);
     terminal.wait_for(&long);
-    let Reply::Screen { rows, .. } = terminal.connect().ask(&Request::Screen) else {
+    let Reply::Screen { rows, .. } = connect(&terminal).ask(&Request::Screen) else {
         panic!("画面を読めない");
     };
     assert!(
@@ -321,7 +188,7 @@ fn 終わったら端末の設定を戻しソケットを消す() {
         settings.replace("lflag=200005cb", "lflag=5cb")
     };
     assert_eq!(after("前="), after("後="));
-    assert!(seen.contains(".sock"), "{seen}");
+    assert!(seen.contains(".hook"), "{seen}");
     assert_eq!(fs::read_dir(&shell.dir).unwrap().count(), 0);
 }
 
@@ -344,10 +211,10 @@ fn 返答は貼り付けと_enter_で届き_利用者の送信とは区別され
     let script = "stty raw -echo; printf '\\033[?2004h準備完了'; dd bs=1 count=32 2>/dev/null | od -An -c | tr -d ' \\n'; printf '受信'; sleep 5";
     let terminal = Terminal::sh(script);
     terminal.wait_for("準備完了");
-    let mut control = terminal.connect();
-    let mut watcher = terminal.connect();
-    watcher.send(&Request::Watch);
-    thread::sleep(Duration::from_millis(200));
+    let mut control = connect(&terminal);
+    let mut watcher = connect(&terminal);
+    watcher.send(&Request::Attach);
+    assert!(matches!(watcher.receive(), AgentMessage::Snapshot { .. }));
 
     assert_eq!(control.ask(&text("はい\nok")), Reply::Written);
     terminal.type_in("abcdefghi\r");
@@ -356,7 +223,7 @@ fn 返答は貼り付けと_enter_で届き_利用者の送信とは区別され
     assert!(seen.contains("033[200~"), "{seen}");
     assert!(seen.contains("\\nok033[201~\\rabc"), "{seen}");
 
-    assert_eq!(watcher.receive(), Reply::Submitted);
+    assert!(matches!(watcher.receive(), AgentMessage::Submitted { .. }));
     watcher
         .stream
         .set_read_timeout(Some(Duration::from_millis(300)))
@@ -371,7 +238,7 @@ fn 返答は貼り付けと_enter_で届き_利用者の送信とは区別され
 fn 端末に書きかけがあれば返答を書き込まない() {
     let terminal = Terminal::sh("stty raw -echo; printf '\\033[?2004h準備完了'; cat");
     terminal.wait_for("準備完了");
-    let mut control = terminal.connect();
+    let mut control = connect(&terminal);
     terminal.type_in("書きかけ");
     terminal.wait_for("書きかけ");
     let refused = Reply::Refused {
@@ -388,7 +255,7 @@ fn 複数行を受け取れない_cli_には書き込まない() {
     let refused = Reply::Refused {
         reason: Refusal::CannotPaste,
     };
-    assert_eq!(terminal.connect().ask(&text("1\n2")), refused);
+    assert_eq!(connect(&terminal).ask(&text("1\n2")), refused);
 }
 
 #[test]
@@ -398,7 +265,7 @@ fn 今の画面を読める() {
     terminal.wait_for("1. 赤");
     let rows = vec!["質問: どれ？".to_owned(), "1. 赤".to_owned()];
     assert_eq!(
-        terminal.connect().ask(&Request::Screen),
+        connect(&terminal).ask(&Request::Screen),
         Reply::Screen { rows, lossy: false }
     );
 }
@@ -441,7 +308,7 @@ fn 標準エラーのリダイレクトはそのまま効く() {
     assert_eq!(terminal.exit_code(), 0);
     terminal.wait_for("表");
     assert!(!terminal.text().contains("裏"), "{}", terminal.text());
-    let log = PathBuf::from(format!("{}.err", terminal.dir.display()));
+    let log = std::path::PathBuf::from(format!("{}.err", terminal.dir.display()));
     assert_eq!(fs::read_to_string(&log).unwrap(), "裏\n");
     fs::remove_file(log).unwrap();
 }
@@ -487,7 +354,7 @@ fn キーは_cli_の状態に合う並びで届く() {
                   printf '\\033[?1h応用'; dd bs=1 count=4 2>/dev/null | od -An -c | tr -d ' \\n'; printf '受信'; sleep 5";
     let terminal = Terminal::sh(script);
     terminal.wait_for("通常");
-    let mut control = terminal.connect();
+    let mut control = connect(&terminal);
     let mut press = |key| assert_eq!(control.ask(&Request::Key { key }), Reply::Written);
     press(TerminalKey::Up);
     press(TerminalKey::Enter);
@@ -504,7 +371,7 @@ fn キーは_cli_の状態に合う並びで届く() {
 fn 断った返答を後から書き込まない() {
     let terminal = Terminal::sh("stty raw -echo; printf '準備完了'; cat");
     terminal.wait_for("準備完了");
-    let mut control = terminal.connect();
+    let mut control = connect(&terminal);
     terminal.type_in("\x1b[200~貼り付け中");
     terminal.wait_for("貼り付け中");
     let refused = Reply::Refused {
@@ -528,7 +395,7 @@ fn cli_が読まない間に期限が過ぎたら_enter_を送らず結果不明
     let terminal = Terminal::sh(script);
     terminal.wait_for("準備完了");
     let long = "a".repeat(200_000);
-    assert_eq!(terminal.connect().ask(&text(&long)), Reply::Unconfirmed);
+    assert_eq!(connect(&terminal).ask(&text(&long)), Reply::Unconfirmed);
     terminal.wait_for("\x1b[201~");
     thread::sleep(Duration::from_millis(400));
     assert!(!terminal.text().contains('\r'));

@@ -3,6 +3,8 @@
 use std::{
     fs, io,
     io::{BufRead, BufReader, Write},
+    iter,
+    net::Shutdown,
     os::unix::{
         fs::{DirBuilderExt, MetadataExt, PermissionsExt},
         net::{UnixListener, UnixStream},
@@ -10,24 +12,28 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        mpsc::{self, Receiver, Sender},
+        mpsc::{self, Sender},
     },
     thread,
     time::{Duration, Instant},
 };
 
-use perch_proto::TerminalKey;
+use perch_proto::{Answer, Cli, DeliveryOutcome, Item, TerminalKey, UiMessage};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    drive::{self, Console},
     inject::{self, Step},
     relay::{Inbox, Injection, Outcome},
-    screen::Screen,
+    screen::{Screen, Snapshot},
+    session::Tracker,
 };
 
 /// 中継側がこの時間で必ず見切るので、待つ側はそれより長く待つ。
 const WRITE_BY: Duration = Duration::from_secs(4);
 const ANSWER_WITHIN: Duration = Duration::from_secs(5);
+const ARRIVES_WITHIN: Duration = Duration::from_secs(4);
+const LOOK_EVERY: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -40,8 +46,8 @@ pub enum Request {
         key: TerminalKey,
     },
     Screen,
-    /// 以後、利用者が端末で送信するたびに `Submitted` を受け取る。
-    Watch,
+    /// 以後はこの接続で、`AgentMessage` を受け取り `UiMessage` を送る。
+    Attach,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,7 +64,6 @@ pub enum Reply {
         rows: Vec<String>,
         lossy: bool,
     },
-    Submitted,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,32 +77,14 @@ pub enum Refusal {
     BadRequest,
 }
 
-/// 利用者の送信を、聞いている相手へ配る。
-#[derive(Clone, Default)]
-pub struct Submissions(Arc<Mutex<Vec<Sender<()>>>>);
-
-impl Submissions {
-    pub fn announce(&self) {
-        if let Ok(mut listeners) = self.0.lock() {
-            listeners.retain(|listener| listener.send(()).is_ok());
-        }
-    }
-
-    fn listen(&self) -> Receiver<()> {
-        let (sender, receiver) = mpsc::channel();
-        if let Ok(mut listeners) = self.0.lock() {
-            listeners.push(sender);
-        }
-        receiver
-    }
-}
-
 #[derive(Clone)]
 struct Service {
     screen: Screen,
     injections: Sender<Injection>,
     wake: Arc<UnixStream>,
-    submissions: Submissions,
+    tracker: Tracker,
+    /// 返答は1つずつ書き込む。
+    hand: Arc<Mutex<()>>,
 }
 
 /// 待ち受けている間だけ存在するソケット。
@@ -111,11 +98,7 @@ impl Drop for Socket {
     }
 }
 
-pub fn serve(
-    path: PathBuf,
-    screen: Screen,
-    submissions: Submissions,
-) -> io::Result<(Socket, Inbox)> {
+pub fn serve(path: PathBuf, screen: Screen, tracker: Tracker) -> io::Result<(Socket, Inbox)> {
     let listener = UnixListener::bind(&path)?;
     let socket = Socket { path };
     fs::set_permissions(&socket.path, fs::Permissions::from_mode(0o600))?;
@@ -127,8 +110,11 @@ pub fn serve(
         screen,
         injections,
         wake: Arc::new(wake),
-        submissions,
+        tracker,
+        hand: Arc::default(),
     };
+    let watcher = service.clone();
+    thread::Builder::new().spawn(move || watcher.watch_dialogs())?;
     thread::Builder::new().spawn(move || {
         for stream in listener.incoming().flatten() {
             let service = service.clone();
@@ -148,14 +134,10 @@ pub fn serve(
 impl Service {
     fn talk(&self, stream: UnixStream) -> io::Result<()> {
         let mut output = stream.try_clone()?;
-        for line in BufReader::new(stream).lines() {
+        let mut lines = BufReader::new(stream).lines();
+        while let Some(line) = lines.next() {
             let reply = match serde_json::from_str(&line?) {
-                Ok(Request::Watch) => {
-                    for () in self.submissions.listen() {
-                        send(&mut output, &Reply::Submitted)?;
-                    }
-                    return Ok(());
-                }
+                Ok(Request::Attach) => return self.attach(output, lines),
                 Ok(Request::Screen) => match self.screen.snapshot() {
                     Some(seen) => Reply::Screen {
                         rows: seen.rows,
@@ -179,6 +161,90 @@ impl Service {
             send(&mut output, &reply)?;
         }
         Ok(())
+    }
+
+    fn attach(
+        &self,
+        mut output: UnixStream,
+        lines: impl Iterator<Item = io::Result<String>>,
+    ) -> io::Result<()> {
+        let closing = output.try_clone()?;
+        let (snapshot, changes) = self.tracker.attach();
+        thread::Builder::new().spawn(move || {
+            for message in iter::once(snapshot).chain(changes) {
+                if send(&mut output, &message).is_err() {
+                    return;
+                }
+            }
+        })?;
+        for line in lines.map_while(Result::ok) {
+            match serde_json::from_str(&line) {
+                Ok(UiMessage::Reply {
+                    reply_id,
+                    item_id,
+                    answer,
+                }) => {
+                    let service = self.clone();
+                    thread::Builder::new()
+                        .spawn(move || service.reply(reply_id, &item_id, &answer))?;
+                }
+                Ok(UiMessage::Dismiss { item_id }) => self.tracker.dismiss(&item_id),
+                Ok(UiMessage::Jump { .. }) | Err(_) => {}
+            }
+        }
+        closing.shutdown(Shutdown::Both)
+    }
+
+    fn reply(&self, reply_id: String, item_id: &str, answer: &Answer) {
+        let _turn = self.hand.lock();
+        let Some((cli, item)) = self.tracker.cli().zip(self.tracker.begin_reply(item_id)) else {
+            self.tracker.refuse_reply(item_id, reply_id);
+            return;
+        };
+        let is_key = matches!(answer, Answer::Key { .. });
+        let prompts = self.tracker.prompts();
+        let outcome = match drive::answer(self, cli, &item, answer) {
+            Err(outcome) => outcome,
+            Ok(()) if is_key => DeliveryOutcome::Delivered,
+            Ok(()) if self.has_arrived(cli, &item, answer, prompts) => DeliveryOutcome::Delivered,
+            Ok(()) => DeliveryOutcome::Unconfirmed,
+        };
+        self.tracker
+            .finish_reply(item_id, reply_id, outcome, !is_key);
+    }
+
+    /// CLI が受け取った証拠を待つ。
+    fn has_arrived(&self, cli: Cli, item: &Item, answer: &Answer, prompts: u64) -> bool {
+        if matches!(answer, Answer::Text { .. }) {
+            return self.tracker.wait_for_prompt(prompts, ARRIVES_WITHIN);
+        }
+        let until = Instant::now() + ARRIVES_WITHIN;
+        while Instant::now() < until {
+            let left_screen = self
+                .screen
+                .snapshot()
+                .is_some_and(|seen| !drive::is_shown(cli, item, &seen.rows));
+            if left_screen || self.tracker.is_settled(&item.id) {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
+    fn watch_dialogs(&self) {
+        let Some(cli) = self.tracker.cli() else {
+            return;
+        };
+        loop {
+            self.tracker.wait_until_needed();
+            if let Some(seen) = self.screen.snapshot() {
+                self.tracker.look(Instant::now(), |item| {
+                    drive::is_shown(cli, item, &seen.rows)
+                });
+            }
+            thread::sleep(LOOK_EVERY);
+        }
     }
 
     fn write(&self, steps: Vec<Step>, keep_draft: bool) -> Reply {
@@ -205,17 +271,28 @@ impl Service {
     }
 }
 
+impl Console for Service {
+    fn look(&self) -> Option<Snapshot> {
+        self.screen.snapshot()
+    }
+
+    fn write(&self, steps: Vec<Step>, keep_draft: bool) -> Reply {
+        Service::write(self, steps, keep_draft)
+    }
+}
+
 fn refused(reason: Refusal) -> Reply {
     Reply::Refused { reason }
 }
 
-fn send(output: &mut UnixStream, reply: &Reply) -> io::Result<()> {
+fn send(output: &mut UnixStream, reply: &impl Serialize) -> io::Result<()> {
     let mut line = serde_json::to_vec(reply)?;
     line.push(b'\n');
     output.write_all(&line)
 }
 
-/// ソケットの置き場所。ほかの利用者が触れる場所なら使わない。
+/// ソケットの置き場所。`wsl.exe` から直接起動した `bridge` には XDG_RUNTIME_DIR が渡らないので、
+/// どちらからも同じ場所になるホームの下に置く。ほかの利用者が触れる場所なら使わない。
 pub fn runtime_dir() -> io::Result<PathBuf> {
     let env = |name: &str| {
         std::env::var_os(name)
@@ -223,11 +300,6 @@ pub fn runtime_dir() -> io::Result<PathBuf> {
             .map(PathBuf::from)
     };
     let dir = env("PERCH_RUNTIME_DIR")
-        .or_else(|| {
-            env("XDG_RUNTIME_DIR")
-                .filter(|dir| dir.is_dir())
-                .map(|dir| dir.join("perch"))
-        })
         .or_else(|| env("HOME").map(|home| home.join(".local/state/perch/run")))
         .ok_or_else(|| io::Error::other("ソケットの置き場所が決まりません"))?;
     fs::DirBuilder::new()

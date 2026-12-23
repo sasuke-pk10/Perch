@@ -1,9 +1,16 @@
-//! WSL 側で動く perch。CLI を包む `wrap` を提供する。
+//! WSL 側で動く perch。CLI を包む `wrap`、起きたことを伝える `hook`、画面側とつなぐ `bridge` からなる。
 
+pub mod bridge;
 pub mod control;
+pub mod drive;
+pub mod hook;
 pub mod inject;
 pub mod input;
+pub mod menu;
 pub mod pty;
 pub mod relay;
 pub mod screen;
+pub mod session;
+pub mod signal;
+pub mod transcript;
 pub mod wrap;

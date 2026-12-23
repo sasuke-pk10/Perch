@@ -35,7 +35,7 @@ export type Answer = { "type": "selections", selections: Array<Selection>, } | {
 
 export type DeliveryOutcome = "delivered" | "unconfirmed" | "draftInTerminal" | "notWritten";
 
-export type AgentMessage = { "type": "snapshot", protocol: number, sessions: Array<Session>, items: Array<Item>, } | { "type": "sessionChanged", session: Session, } | { "type": "sessionEnded", sessionId: string, } | { "type": "itemChanged", item: Item, } | { "type": "itemRemoved", itemId: string, } | { "type": "delivery", replyId: string, itemId: string, outcome: DeliveryOutcome, };
+export type AgentMessage = { "type": "snapshot", protocol: number, sessions: Array<Session>, items: Array<Item>, } | { "type": "sessionChanged", session: Session, } | { "type": "sessionEnded", sessionId: string, } | { "type": "itemChanged", item: Item, } | { "type": "itemRemoved", itemId: string, } | { "type": "delivery", replyId: string, itemId: string, outcome: DeliveryOutcome, } | { "type": "submitted", sessionId: string, };
 
 export type UiMessage = { "type": "reply", replyId: string, itemId: string, answer: Answer, } | { "type": "dismiss", itemId: string, } | { "type": "jump", sessionId: string, };
 

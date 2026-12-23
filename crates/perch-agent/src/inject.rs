@@ -33,12 +33,16 @@ pub fn text(text: &str, submit: bool, modes: Modes) -> Result<Vec<Step>, CannotP
         bytes,
     }];
     if submit {
-        steps.push(Step {
-            wait: BEFORE_ENTER,
-            bytes: b"\r".to_vec(),
-        });
+        steps.extend(enter());
     }
     Ok(steps)
+}
+
+pub fn enter() -> Vec<Step> {
+    vec![Step {
+        wait: BEFORE_ENTER,
+        bytes: b"\r".to_vec(),
+    }]
 }
 
 pub fn key(key: TerminalKey, modes: Modes) -> Vec<Step> {

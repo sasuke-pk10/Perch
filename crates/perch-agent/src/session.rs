@@ -1,0 +1,509 @@
+//! このセッションの未処理の正本。つながった相手には、最初に全体、以後は変化を配る。
+
+use std::{
+    path::Path,
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
+        mpsc::{self, Receiver, Sender},
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use perch_proto::{
+    AgentMessage, Body, Cli, DeliveryOutcome, Item, ItemDetail, PROTOCOL_VERSION, Session,
+    SessionActivity,
+};
+
+use crate::signal::{self, Ask, Signal};
+
+/// 端末で答えたことが Peek の利用者にも伝わるよう、すぐには消さない。
+const SHOW_RESOLVED: Duration = Duration::from_secs(4);
+/// 描き直しの一瞬だけ消えた選択肢を、答えたものと間違えない。
+const GONE_FOR: Duration = Duration::from_millis(1500);
+
+struct Tracked {
+    item: Item,
+    key: Option<String>,
+    /// Perch からの返答を書き込んでいる最中か。
+    replying: bool,
+    settled: bool,
+    seen: bool,
+    missing_since: Option<Instant>,
+    remove_at: Option<Instant>,
+}
+
+struct State {
+    session: Option<Session>,
+    /// `claude mcp` のような、会話にならない使い方では現さない。
+    visible: bool,
+    items: Vec<Tracked>,
+    listeners: Vec<Sender<AgentMessage>>,
+    prompts: u64,
+    created: u64,
+}
+
+#[derive(Clone)]
+pub struct Tracker {
+    id: String,
+    shared: Arc<(Mutex<State>, Condvar)>,
+}
+
+impl Tracker {
+    /// 知らないコマンドを包んだ時は `cli` が None で、Perch には現れない。
+    /// `visible` が false なら、最初の Hook が届くまで Perch に現れない。
+    pub fn new(id: &str, cli: Option<Cli>, cwd: &Path, visible: bool) -> Self {
+        let session = cli.map(|cli| Session {
+            id: id.to_owned(),
+            cli,
+            project: cwd
+                .file_name()
+                .unwrap_or(cwd.as_os_str())
+                .to_string_lossy()
+                .into_owned(),
+            cwd: shorten_home(cwd),
+            activity: SessionActivity::Idle,
+        });
+        Self {
+            id: id.to_owned(),
+            shared: Arc::new((
+                Mutex::new(State {
+                    session,
+                    visible,
+                    items: Vec::new(),
+                    listeners: Vec::new(),
+                    prompts: 0,
+                    created: 0,
+                }),
+                Condvar::new(),
+            )),
+        }
+    }
+
+    pub fn attach(&self) -> (AgentMessage, Receiver<AgentMessage>) {
+        let (sender, receiver) = mpsc::channel();
+        let mut state = self.lock();
+        state.listeners.push(sender);
+        let snapshot = AgentMessage::Snapshot {
+            protocol: PROTOCOL_VERSION,
+            sessions: state
+                .session
+                .iter()
+                .filter(|_| state.visible)
+                .cloned()
+                .collect(),
+            items: state.items.iter().map(|kept| kept.item.clone()).collect(),
+        };
+        (snapshot, receiver)
+    }
+
+    pub fn cli(&self) -> Option<Cli> {
+        self.lock().session.as_ref().map(|session| session.cli)
+    }
+
+    pub fn submitted(&self) {
+        self.lock().tell(&AgentMessage::Submitted {
+            session_id: self.id.clone(),
+        });
+    }
+
+    /// 新しく積んだ項目の ID を返す。
+    pub fn apply(&self, signal: Signal) -> Option<String> {
+        let mut state = self.lock();
+        state.show();
+        let mut added = None;
+        match signal {
+            Signal::Started => {
+                state.settle(|_| true);
+                state.set_activity(SessionActivity::Idle);
+            }
+            Signal::Prompted => {
+                state.prompts += 1;
+                state.settle(|_| true);
+                state.set_activity(SessionActivity::Working);
+            }
+            Signal::Asked(ask) => {
+                let Ask {
+                    key,
+                    detail,
+                    summary,
+                    body,
+                    ..
+                } = ask;
+                added = Some(state.add(&self.id, detail, summary, body, Some(key)));
+                state.set_activity(SessionActivity::Waiting);
+            }
+            Signal::ToolRan { key } => {
+                let mut first = true;
+                state.settle(|kept| kept.key.as_ref() == Some(&key) && std::mem::take(&mut first));
+                state.resume();
+            }
+            Signal::Finished { message } => {
+                state.settle(|_| true);
+                added = Some(state.add_result(&self.id, ItemDetail::Done, message, "完了しました"));
+                state.set_activity(SessionActivity::Idle);
+            }
+            Signal::Failed { message } => {
+                state.settle(|_| true);
+                added = Some(state.add_result(
+                    &self.id,
+                    ItemDetail::Error,
+                    message,
+                    "エラーで止まりました",
+                ));
+                state.set_activity(SessionActivity::Failed);
+            }
+            Signal::Interrupted => {
+                state.settle(|kept| is_dialog(&kept.item));
+                state.set_activity(SessionActivity::Idle);
+            }
+        }
+        self.shared.1.notify_all();
+        added
+    }
+
+    pub fn set_body(&self, item_id: &str, body: Body) {
+        let mut state = self.lock();
+        let Some(kept) = state.find(item_id) else {
+            return;
+        };
+        kept.item.body = Some(body);
+        let item = kept.item.clone();
+        state.tell(&AgentMessage::ItemChanged { item });
+    }
+
+    pub fn dismiss(&self, item_id: &str) {
+        self.lock().remove(|kept| kept.item.id == item_id);
+    }
+
+    /// 返答を始める。もう答えの要らない項目なら None。
+    pub fn begin_reply(&self, item_id: &str) -> Option<Item> {
+        let mut state = self.lock();
+        let kept = state
+            .find(item_id)
+            .filter(|kept| !kept.settled && !kept.replying && kept.item.replyable)?;
+        kept.replying = true;
+        Some(kept.item.clone())
+    }
+
+    pub fn refuse_reply(&self, item_id: &str, reply_id: String) {
+        self.lock().tell(&AgentMessage::Delivery {
+            reply_id,
+            item_id: item_id.to_owned(),
+            outcome: DeliveryOutcome::NotWritten,
+        });
+    }
+
+    pub fn finish_reply(
+        &self,
+        item_id: &str,
+        reply_id: String,
+        outcome: DeliveryOutcome,
+        done: bool,
+    ) {
+        let mut state = self.lock();
+        state.tell(&AgentMessage::Delivery {
+            reply_id,
+            item_id: item_id.to_owned(),
+            outcome,
+        });
+        if done && outcome == DeliveryOutcome::Delivered {
+            state.remove(|kept| kept.item.id == item_id);
+            state.resume();
+        } else if let Some(kept) = state.find(item_id) {
+            kept.replying = false;
+            if std::mem::take(&mut kept.settled) {
+                state.settle(|kept| kept.item.id == item_id);
+            }
+        }
+    }
+
+    pub fn prompts(&self) -> u64 {
+        self.lock().prompts
+    }
+
+    /// CLI が次の入力を受け取るまで待つ。
+    pub fn wait_for_prompt(&self, after: u64, within: Duration) -> bool {
+        let (state, timeout) = self
+            .shared
+            .1
+            .wait_timeout_while(self.lock(), within, |state| state.prompts <= after)
+            .unwrap_or_else(PoisonError::into_inner);
+        drop(state);
+        !timeout.timed_out()
+    }
+
+    pub fn is_settled(&self, item_id: &str) -> bool {
+        self.lock().find(item_id).is_none_or(|kept| kept.settled)
+    }
+
+    /// 画面を見る必要のある項目ができるまで待つ。
+    pub fn wait_until_needed(&self) {
+        let idle = |state: &mut State| {
+            !state
+                .items
+                .iter()
+                .any(|kept| kept.remove_at.is_some() || (is_dialog(&kept.item) && !kept.settled))
+        };
+        drop(self.shared.1.wait_while(self.lock(), idle));
+    }
+
+    /// 画面から消えた選択肢を、端末で答えたものとして片付ける。
+    pub fn look(&self, now: Instant, is_shown: impl Fn(&Item) -> bool) {
+        let mut state = self.lock();
+        let mut gone = Vec::new();
+        for kept in &mut state.items {
+            if kept.settled || !is_dialog(&kept.item) {
+                continue;
+            }
+            if is_shown(&kept.item) {
+                kept.seen = true;
+                kept.missing_since = None;
+            } else if kept.seen
+                && now.duration_since(*kept.missing_since.get_or_insert(now)) >= GONE_FOR
+            {
+                gone.push(kept.item.id.clone());
+            }
+        }
+        if !gone.is_empty() {
+            state.settle(|kept| gone.contains(&kept.item.id));
+            state.resume();
+        }
+        state.remove(|kept| kept.remove_at.is_some_and(|at| at <= now));
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.shared.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl State {
+    fn tell(&mut self, message: &AgentMessage) {
+        self.listeners
+            .retain(|listener| listener.send(message.clone()).is_ok());
+    }
+
+    fn show(&mut self) {
+        if !std::mem::replace(&mut self.visible, true)
+            && let Some(session) = self.session.clone()
+        {
+            self.tell(&AgentMessage::SessionChanged { session });
+        }
+    }
+
+    fn find(&mut self, item_id: &str) -> Option<&mut Tracked> {
+        self.items.iter_mut().find(|kept| kept.item.id == item_id)
+    }
+
+    fn add(
+        &mut self,
+        session_id: &str,
+        detail: ItemDetail,
+        summary: String,
+        body: Option<Body>,
+        key: Option<String>,
+    ) -> String {
+        self.created += 1;
+        let item = Item {
+            id: format!("{session_id}-{}", self.created),
+            session_id: session_id.to_owned(),
+            created_at: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |since| since.as_millis() as u64),
+            summary,
+            body,
+            replyable: true,
+            resolved_in_terminal: None,
+            detail,
+        };
+        let id = item.id.clone();
+        self.tell(&AgentMessage::ItemChanged { item: item.clone() });
+        self.items.push(Tracked {
+            item,
+            key,
+            replying: false,
+            settled: false,
+            seen: false,
+            missing_since: None,
+            remove_at: None,
+        });
+        id
+    }
+
+    fn add_result(
+        &mut self,
+        session_id: &str,
+        detail: ItemDetail,
+        message: String,
+        otherwise: &str,
+    ) -> String {
+        let summary = signal::first_line(&message).unwrap_or(otherwise).to_owned();
+        self.add(session_id, detail, summary, signal::markdown(message), None)
+    }
+
+    /// 答えが要らなくなった項目を片付ける。返答の書き込み中なら、その結果に任せる。
+    fn settle(&mut self, mut which: impl FnMut(&Tracked) -> bool) {
+        let mut resolved = Vec::new();
+        let mut finished = Vec::new();
+        for kept in &mut self.items {
+            if kept.settled || !which(kept) {
+                continue;
+            }
+            kept.settled = true;
+            if kept.replying {
+                continue;
+            }
+            if is_dialog(&kept.item) {
+                kept.item.resolved_in_terminal = Some(true);
+                kept.remove_at = Some(Instant::now() + SHOW_RESOLVED);
+                resolved.push(kept.item.clone());
+            } else {
+                finished.push(kept.item.id.clone());
+            }
+        }
+        for item in resolved {
+            self.tell(&AgentMessage::ItemChanged { item });
+        }
+        self.remove(|kept| finished.contains(&kept.item.id));
+    }
+
+    fn remove(&mut self, which: impl Fn(&Tracked) -> bool) {
+        let (gone, kept) = std::mem::take(&mut self.items)
+            .into_iter()
+            .partition::<Vec<_>, _>(which);
+        self.items = kept;
+        for kept in gone {
+            self.tell(&AgentMessage::ItemRemoved {
+                item_id: kept.item.id,
+            });
+        }
+    }
+
+    /// 答えた後、ほかに待たせているものがなければ動いている状態へ戻す。
+    fn resume(&mut self) {
+        let waiting = self
+            .items
+            .iter()
+            .any(|kept| !kept.settled && is_dialog(&kept.item));
+        let was_waiting = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.activity == SessionActivity::Waiting);
+        if was_waiting && !waiting {
+            self.set_activity(SessionActivity::Working);
+        }
+    }
+
+    fn set_activity(&mut self, activity: SessionActivity) {
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        if session.activity != activity {
+            session.activity = activity;
+            let session = session.clone();
+            self.tell(&AgentMessage::SessionChanged { session });
+        }
+    }
+}
+
+fn is_dialog(item: &Item) -> bool {
+    matches!(
+        item.detail,
+        ItemDetail::Question { .. } | ItemDetail::Approval { .. } | ItemDetail::Plan
+    )
+}
+
+fn shorten_home(path: &Path) -> String {
+    let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
+    match home.and_then(|home| path.strip_prefix(home).ok().map(Path::to_owned)) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tracker() -> Tracker {
+        Tracker::new("s", Some(Cli::Claude), Path::new("/work/perch"), true)
+    }
+
+    fn ask(key: &str) -> Signal {
+        Signal::Asked(Ask {
+            key: key.into(),
+            detail: ItemDetail::Plan,
+            summary: key.into(),
+            body: None,
+            transcript: None,
+        })
+    }
+
+    /// つなぎ直した相手に見える項目と、答え終わったかどうか。
+    fn seen(tracker: &Tracker) -> Vec<(String, bool)> {
+        match tracker.attach().0 {
+            AgentMessage::Snapshot { items, .. } => items
+                .into_iter()
+                .map(|item| (item.summary, item.resolved_in_terminal == Some(true)))
+                .collect(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn activity(tracker: &Tracker) -> SessionActivity {
+        tracker.lock().session.as_ref().unwrap().activity
+    }
+
+    #[test]
+    fn 同じ承認が2つ並んだら_動いた分だけ片付ける() {
+        let tracker = tracker();
+        tracker.apply(ask("a"));
+        tracker.apply(ask("a"));
+        tracker.apply(Signal::ToolRan { key: "a".into() });
+        assert_eq!(seen(&tracker), [("a".into(), true), ("a".into(), false)]);
+        assert_eq!(activity(&tracker), SessionActivity::Waiting);
+        tracker.apply(Signal::ToolRan { key: "a".into() });
+        assert_eq!(activity(&tracker), SessionActivity::Working);
+    }
+
+    #[test]
+    fn 完了は次の入力で消える() {
+        let tracker = tracker();
+        tracker.apply(Signal::Finished {
+            message: "# 直しました\n詳細".into(),
+        });
+        assert_eq!(seen(&tracker), [("直しました".into(), false)]);
+        tracker.apply(Signal::Prompted);
+        assert_eq!(seen(&tracker), []);
+    }
+
+    #[test]
+    fn 画面から選択肢が消え続けたら端末で答えたとみなす() {
+        let tracker = tracker();
+        tracker.apply(ask("a"));
+        let start = Instant::now();
+        tracker.look(start, |_| false);
+        tracker.look(start + GONE_FOR * 2, |_| false);
+        assert_eq!(seen(&tracker), [("a".into(), false)], "まだ描かれていない");
+        tracker.look(start, |_| true);
+        tracker.look(start, |_| false);
+        tracker.look(start + GONE_FOR / 2, |_| false);
+        assert_eq!(seen(&tracker), [("a".into(), false)], "描き直しの途中");
+        tracker.look(start + GONE_FOR, |_| false);
+        assert_eq!(seen(&tracker), [("a".into(), true)]);
+        tracker.look(start + Duration::from_secs(60), |_| false);
+        assert_eq!(seen(&tracker), []);
+    }
+
+    #[test]
+    fn 書き込めなかった返答の間に端末で答えたら_回答済みになる() {
+        let tracker = tracker();
+        let id = tracker.apply(ask("a")).unwrap();
+        assert!(tracker.begin_reply(&id).is_some());
+        assert!(tracker.begin_reply(&id).is_none(), "二重の返答");
+        tracker.apply(Signal::ToolRan { key: "a".into() });
+        assert_eq!(seen(&tracker), [("a".into(), false)]);
+        tracker.finish_reply(&id, "r".into(), DeliveryOutcome::NotWritten, true);
+        assert_eq!(seen(&tracker), [("a".into(), true)]);
+    }
+}
