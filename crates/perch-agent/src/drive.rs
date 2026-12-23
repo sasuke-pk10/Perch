@@ -16,6 +16,7 @@ use crate::{
     inject::{self, Step},
     menu::{Menu, region, squeeze},
     screen::Snapshot,
+    session::is_same_screen,
     signal::first_line,
 };
 
@@ -33,10 +34,12 @@ pub fn answer(
     console: &dyn Console,
     cli: Cli,
     item: &Item,
+    rivals: &[Item],
     answer: &Answer,
 ) -> Result<(), DeliveryOutcome> {
     let mut hand = Hand {
         console,
+        rivals,
         started: false,
     };
     match (&item.detail, answer) {
@@ -73,7 +76,12 @@ pub fn is_shown(cli: Cli, item: &Item, rows: &[String]) -> bool {
         }
         ItemDetail::Approval { tool, command } => {
             approve_once(cli, &menu).is_some()
-                && squeeze(&region(rows).concat()).contains(&landmark(tool, command))
+                && if cli == Cli::Codex {
+                    dialog::codex(rows)
+                        .is_some_and(|dialog| is_same_approval(&item.detail, &dialog.detail))
+                } else {
+                    shows_approval(rows, tool, command)
+                }
         }
         ItemDetail::Plan => approve_plan(cli, &menu).is_some(),
         ItemDetail::Waiting | ItemDetail::Done | ItemDetail::Error => false,
@@ -82,6 +90,8 @@ pub fn is_shown(cli: Cli, item: &Item, rows: &[String]) -> bool {
 
 struct Hand<'a> {
     console: &'a dyn Console,
+    /// 同じ時に答えを待っている、ほかの項目。
+    rivals: &'a [Item],
     /// 1文字でも書き込んだか。以後の失敗は「書き込んでいない」とは言えない。
     started: bool,
 }
@@ -274,14 +284,22 @@ impl Hand<'_> {
     }
 
     fn wait_for(&mut self, wanted: impl Fn(&Snapshot) -> bool) -> Pressed {
-        let until = Instant::now() + SCREEN_WITHIN;
+        if self.comes(SCREEN_WITHIN, wanted) {
+            Ok(())
+        } else {
+            self.give_up()
+        }
+    }
+
+    fn comes(&self, within: Duration, wanted: impl Fn(&Snapshot) -> bool) -> bool {
+        let until = Instant::now() + within;
         while !self.console.look().is_some_and(|seen| wanted(&seen)) {
             if Instant::now() >= until {
-                return self.give_up();
+                return false;
             }
             thread::sleep(LOOK_EVERY);
         }
-        Ok(())
+        true
     }
 
     fn plan(&mut self, cli: Cli, item: &Item, approve: bool, feedback: Option<&str>) -> Pressed {
@@ -319,25 +337,53 @@ impl Hand<'_> {
         let already = times_typed(&seen, text);
         let typed = self.wait_for(|seen| times_typed(seen, text) > already);
         // 文字の入らない画面で Enter だけが効くと、選ばれている許可を認めてしまう。
-        if !known {
-            typed?;
+        if known {
+            return self.enter();
         }
-        self.enter()
+        typed?;
+        let Some(written) = self.console.look() else {
+            return self.give_up();
+        };
+        self.enter()?;
+        self.wait_for(|now| !is_same_screen(&now.rows, &written.rows))
     }
 
     fn key(&mut self, item: &Item, key: TerminalKey) -> Pressed {
         let Some(seen) = self.console.look() else {
             return self.give_up();
         };
-        let has_screen = matches!(item.body, Some(Body::Screen { .. }));
-        if !has_screen && Menu::read(&seen.rows).is_none() {
-            return self.give_up();
+        match &item.body {
+            // 利用者が見た画面と違うなら、見ていないものを決めてしまう。
+            Some(Body::Screen { rows }) if !is_same_screen(rows, &seen.rows) => {
+                return self.give_up();
+            }
+            Some(Body::Screen { .. }) => {}
+            _ if Menu::read(&seen.rows).is_none() => return self.give_up(),
+            _ => {}
         }
-        self.write(inject::key(key, seen.modes), false)
+        self.write(inject::key(key, seen.modes), false)?;
+        let moved = |now: &Snapshot| !is_same_screen(&now.rows, &seen.rows);
+        match key {
+            TerminalKey::Enter | TerminalKey::Escape => self.wait_for(moved),
+            _ => {
+                // 端まで来ていれば、押しても動かない。
+                self.comes(STAYS_FOR, moved);
+                Ok(())
+            }
+        }
     }
 
     fn shown(&mut self, cli: Cli, item: &Item) -> Pressed<Menu> {
-        self.expect(|rows, menu| is_shown(cli, item, rows).then(|| menu.clone()))
+        let rivals = self.rivals;
+        self.expect(|rows, menu| {
+            let is_other = rivals.iter().any(|other| {
+                other.detail != item.detail && is_shown(cli, other, rows) && !covers(item, other)
+                    || other.detail == item.detail
+                        && other.body != item.body
+                        && is_shown(cli, other, rows)
+            });
+            (!is_other && is_shown(cli, item, rows)).then(|| menu.clone())
+        })
     }
 
     fn fill(&mut self, position: usize, text: &str) -> Pressed {
@@ -461,16 +507,88 @@ fn approve_plan(cli: Cli, menu: &Menu) -> Option<usize> {
     }
 }
 
-/// 画面の承認が、この項目のものだと見分けるための目印。
-fn landmark(tool: &str, command: &str) -> String {
-    let mark = if command.starts_with('{') {
-        tool.rsplit("__").next().unwrap_or(tool)
-    } else if tool != "Bash" && command.starts_with('/') {
-        command.rsplit('/').next().unwrap_or(command)
-    } else {
-        command
+/// 一部だけが見えている時に、別のコマンドと取り違えないために要る長さ。
+const ENOUGH: usize = 24;
+
+/// 画面の承認が、この内容のものか。
+fn shows_approval(rows: &[String], tool: &str, command: &str) -> bool {
+    let shown = region(rows);
+    if tool != "Bash" && command.starts_with('{') {
+        let name = tool.rsplit("__").next().unwrap_or(tool);
+        return squeeze(&shown.concat()).contains(&squeeze(name));
+    }
+    if tool != "Bash" && command.starts_with('/') {
+        return shows_file(shown, command);
+    }
+    let (whole, command) = (pack(&shown.concat()), pack(command));
+    if whole.contains(&command) {
+        return true;
+    }
+    // 長いコマンドは、終わりが省かれるか、始まりが画面の上へ流れて見えない。
+    let is_cut = whole.match_indices('…').any(|(at, _)| {
+        (0..at)
+            .filter(|from| whole.is_char_boundary(*from))
+            .map(|from| &whole[from..at])
+            .take_while(|part| part.chars().count() >= ENOUGH)
+            .any(|part| command.starts_with(part))
+    });
+    let has_scrolled = shown.len() == rows.len() && {
+        let head: String = whole.chars().take(ENOUGH).collect();
+        head.chars().count() == ENOUGH
+            && command
+                .match_indices(&head)
+                .any(|(at, _)| whole.starts_with(&command[at..]))
     };
-    squeeze(mark).chars().take(24).collect()
+    is_cut || has_scrolled
+}
+
+/// 画面には、作業フォルダーからの短いパスやファイル名だけが出る。
+fn shows_file(rows: &[String], path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let ends_with_name = |word: &str| {
+        word.strip_suffix(name)
+            .is_some_and(|head| head.is_empty() || head.ends_with('/'))
+    };
+    let mut paths = rows
+        .iter()
+        .flat_map(|row| row.split_whitespace())
+        .map(|word| word.trim_matches(['"', '\'', '`', '(', ')', '?', ':', ',']))
+        .filter(|word| word.contains('/') && ends_with_name(word))
+        .map(|word| word.trim_start_matches(['.', '~', '…']))
+        .peekable();
+    if paths.peek().is_some() {
+        return paths.any(|shown| path.ends_with(shown.trim_start_matches("/../")));
+    }
+    squeeze(&rows.concat()).contains(&squeeze(name))
+}
+
+fn pack(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_whitespace() && *c != '│')
+        .collect()
+}
+
+/// 画面から読んだ承認が、Hook で全文の分かっている承認と同じか。画面では終わりが省かれる。
+pub fn is_same_approval(full: &ItemDetail, seen: &ItemDetail) -> bool {
+    let (ItemDetail::Approval { command, .. }, ItemDetail::Approval { command: shown, .. }) =
+        (full, seen)
+    else {
+        return false;
+    };
+    let (command, shown) = (pack(command), pack(shown));
+    let shown = shown.trim_end_matches('…');
+    command == shown || (shown.chars().count() >= ENOUGH && command.starts_with(shown))
+}
+
+/// `item` のコマンドが `other` を丸ごと含み、画面の両方に当てはまって見えるだけか。
+fn covers(item: &Item, other: &Item) -> bool {
+    let command = |item: &Item| match &item.detail {
+        ItemDetail::Approval { tool, command } if tool == "Bash" => Some(pack(command)),
+        _ => None,
+    };
+    command(item)
+        .zip(command(other))
+        .is_some_and(|(item, other)| item != other && item.contains(&other))
 }
 
 fn is_typed(seen: &Snapshot, text: &str) -> bool {

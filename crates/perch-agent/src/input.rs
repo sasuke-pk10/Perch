@@ -28,6 +28,8 @@ pub struct InputWatch {
     drafted: usize,
     after_backslash: bool,
     last_byte_at: Option<Instant>,
+    /// 選択肢が出ている間の打鍵は選ぶためのもので、入力欄には残らない。
+    pub choosing: bool,
 }
 
 impl Default for InputWatch {
@@ -39,6 +41,7 @@ impl Default for InputWatch {
             drafted: 0,
             after_backslash: false,
             last_byte_at: None,
+            choosing: false,
         }
     }
 }
@@ -82,7 +85,7 @@ impl InputWatch {
                 0x1b => {}
                 // Alt+Enter は CLI では改行になる。
                 b'\r' | b'\n' => {
-                    self.drafted += 1;
+                    self.draft();
                     self.state = State::Ground;
                 }
                 _ => self.state = State::Ground,
@@ -117,16 +120,16 @@ impl InputWatch {
         let after_backslash = std::mem::replace(&mut self.after_backslash, byte == b'\\');
         match byte {
             0x1b => self.state = State::Escape,
-            _ if self.pasting => self.drafted += 1,
+            _ if self.pasting => self.draft(),
             // 行末の \ に続く Enter は、CLI では改行になる。
-            b'\r' if after_backslash => self.drafted += 1,
+            b'\r' if after_backslash => self.draft(),
             b'\r' => return self.submit(),
-            0x7f | 0x08 => self.drafted = self.drafted.saturating_sub(1),
+            0x7f | 0x08 if !self.choosing => self.drafted = self.drafted.saturating_sub(1),
             // Ctrl+C と Ctrl+U は入力欄を空にする。
             0x03 | 0x15 => self.drafted = 0,
             // UTF-8 の2バイト目以降は、文字数に数えない。
             0x80..=0xbf => {}
-            0x20.. => self.drafted += 1,
+            0x20.. => self.draft(),
             _ => {}
         }
         false
@@ -144,6 +147,12 @@ impl InputWatch {
             _ => {}
         }
         false
+    }
+
+    fn draft(&mut self) {
+        if !self.choosing {
+            self.drafted += 1;
+        }
     }
 
     fn submit(&mut self) -> bool {

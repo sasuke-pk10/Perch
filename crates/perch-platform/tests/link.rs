@@ -64,11 +64,23 @@ struct Setup {
 }
 
 fn start(scripts: &[&str]) -> Setup {
+    start_with(scripts, &["Ubuntu"], &[])
+}
+
+/// `running` は動いている WSL、`left` は起動前から残っている合図。
+fn start_with(scripts: &[&str], running: &[&str], left: &[&str]) -> Setup {
     static COUNT: AtomicU32 = AtomicU32::new(0);
     let count = COUNT.fetch_add(1, Ordering::Relaxed);
     let wake = std::env::temp_dir().join(format!("perch-wake-{}-{count}", std::process::id()));
     let fake = Fake::default();
-    fake.running.lock().unwrap().insert("Ubuntu".into());
+    fs::create_dir_all(&wake).unwrap();
+    for name in left {
+        fs::write(wake.join(name), "").unwrap();
+    }
+    fake.running
+        .lock()
+        .unwrap()
+        .extend(running.iter().map(|name| (*name).to_owned()));
     *fake.scripts.lock().unwrap() = scripts.iter().map(|script| (*script).to_owned()).collect();
     let (sender, shown) = mpsc::channel();
     let link = link::start(fake.clone(), wake.clone(), move |_, message| {
@@ -86,7 +98,7 @@ fn start(scripts: &[&str]) -> Setup {
 impl Setup {
     fn next(&self) -> ToUi {
         self.shown
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(Duration::from_secs(8))
             .expect("知らせが来ない")
     }
 
@@ -152,6 +164,30 @@ fn 入っていなければあきらめ_古ければ入れ替えてつなぐ() {
     ]);
     assert_eq!(setup.items(), 1);
     assert_eq!(setup.fake.updated.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn 残っていた合図では_止まっている_wsl_を起こさない() {
+    let setup = start_with(&[], &[], &["Ubuntu"]);
+    thread::sleep(Duration::from_millis(1200));
+    assert_eq!(setup.opened(), 0);
+}
+
+#[test]
+fn 続けてつなげなければ理由を見せ_つながれば消す() {
+    let setup = start(&[
+        "exit 1",
+        "exit 1",
+        "exit 1",
+        &format!("{SNAPSHOT}; cat >/dev/null"),
+    ]);
+    let ToUi::Unreachable(names) = setup.next() else {
+        panic!("理由が届かない");
+    };
+    assert!(names.contains_key("Ubuntu"));
+    // 4秒後につなぎ直す。
+    assert_eq!(setup.next(), ToUi::Unreachable(Default::default()));
+    assert_eq!(setup.items(), 1);
 }
 
 #[test]

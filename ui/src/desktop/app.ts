@@ -36,6 +36,8 @@ export const app = {
   saveSettings: (next: Settings) => invoke<void>('save_settings', { next }),
   onSettings: (handler: (next: Settings) => void) => listen<Settings>('settings', ({ payload }) => handler(payload)),
   anchor: () => invoke<Anchor | null>('anchor'),
+  /** 全体を届け直してもらう。 */
+  attach: () => invoke<void>('attach'),
   onAnchor: (handler: (next: Anchor | null) => void) => listen<Anchor | null>('anchor', ({ payload }) => handler(payload)),
   distributions: () => invoke<Distribution[]>('distributions'),
   isInstalled: (name: string) => invoke<boolean>('is_installed', { name }),
@@ -45,7 +47,10 @@ export const app = {
   setHooks: (name: string, cli: string, on: boolean) => invoke<void>('set_hooks', { name, cli, on }),
 };
 
-type ToUi = { type: 'message'; message: AgentMessage } | { type: 'lost' };
+type ToUi =
+  | { type: 'message'; message: AgentMessage }
+  | { type: 'lost' }
+  | { type: 'unreachable'; message: Record<string, string> };
 
 /** 書き足される行。元からある行は、数を合わせて除く。 */
 export function addedLines({ before, after }: HookChange): string[] {
@@ -77,15 +82,16 @@ export function desktopLink(projects: () => ProjectName[]): Link {
     return message;
   };
   return {
-    listen({ message, lost }) {
+    listen({ message, lost, unreachable }) {
       const listening = listen<ToUi>('agent', ({ payload }) => {
         if (payload.type === 'lost') lost();
+        else if (payload.type === 'unreachable') unreachable?.(payload.message);
         else message(named(payload.message));
       });
-      void listening.then(() => invoke('attach'));
+      void listening.then(app.attach);
       return () => void listening.then((stop) => stop());
     },
-    send: (message: UiMessage) => void invoke('send', { message }),
+    send: (message: UiMessage) => invoke<boolean>('send', { message }),
   };
 }
 

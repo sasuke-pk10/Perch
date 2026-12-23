@@ -32,6 +32,11 @@ export class MockAgent implements Link {
   }
 
   send(message: UiMessage) {
+    this.#handle(message);
+    return Promise.resolve(true);
+  }
+
+  #handle(message: UiMessage) {
     if (message.type === 'dismiss') {
       this.#remove(message.itemId);
       return;

@@ -11,6 +11,8 @@ pub enum ToUi {
     Message(AgentMessage),
     /// どれかの接続が切れた。つなぎ直すと、全体の `Snapshot` が届く。
     Lost,
+    /// 続けてつなげない相手と、その理由。つながると空になる。
+    Unreachable(BTreeMap<String, String>),
 }
 
 #[derive(Default)]
@@ -25,6 +27,7 @@ pub struct Hub {
     sources: BTreeMap<String, Source>,
     /// 版が合わない相手がいる時の、その版。
     mismatch: BTreeMap<String, u32>,
+    unreachable: BTreeMap<String, String>,
 }
 
 impl Hub {
@@ -43,7 +46,25 @@ impl Hub {
         if sources().any(|source| !source.online) {
             all.push(ToUi::Lost);
         }
+        if !self.unreachable.is_empty() {
+            all.push(ToUi::Unreachable(self.unreachable.clone()));
+        }
         all
+    }
+
+    pub fn unreachable(&mut self, name: &str, reason: &str) -> Vec<ToUi> {
+        let before = self.unreachable.insert(name.to_owned(), reason.to_owned());
+        if before.as_deref() == Some(reason) {
+            return Vec::new();
+        }
+        vec![ToUi::Unreachable(self.unreachable.clone())]
+    }
+
+    pub fn reached(&mut self, name: &str) -> Vec<ToUi> {
+        match self.unreachable.remove(name) {
+            Some(_) => vec![ToUi::Unreachable(self.unreachable.clone())],
+            None => Vec::new(),
+        }
     }
 
     pub fn receive(&mut self, name: &str, message: AgentMessage) -> Vec<ToUi> {

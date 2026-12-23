@@ -52,6 +52,8 @@ pub struct Inbox {
     pub injections: Receiver<Injection>,
     /// 注入が届いたことを知らせる口。
     pub wake: UnixStream,
+    /// 画面に選択肢が出ているか。
+    pub choosing: Arc<AtomicBool>,
 }
 
 struct Writing {
@@ -68,6 +70,7 @@ pub struct Relay<'a> {
     screen: &'a Screen,
     on_submit: &'a dyn Fn(),
     watch: InputWatch,
+    choosing: Arc<AtomicBool>,
     pending: VecDeque<u8>,
     waiting: VecDeque<Injection>,
     writing: Option<Writing>,
@@ -110,6 +113,7 @@ impl<'a> Relay<'a> {
             screen,
             on_submit,
             watch: InputWatch::default(),
+            choosing: Arc::default(),
             pending: VecDeque::new(),
             waiting: VecDeque::new(),
             writing: None,
@@ -120,6 +124,7 @@ impl<'a> Relay<'a> {
 
     /// CLI が終わるまで中継し、終了コードを返す。
     pub fn run(mut self, mut inbox: Inbox, mut signals: Signals) -> io::Result<u8> {
+        self.choosing = inbox.choosing.clone();
         let master = self.child.master.as_raw_fd();
         pty::set_nonblocking(master)?;
         // 大きさを測ってから起動するまでの間の変更を取りこぼさない。
@@ -226,6 +231,7 @@ impl<'a> Relay<'a> {
             Ok(count) => {
                 let bytes = &buffer[..count];
                 self.pending.extend(bytes);
+                self.watch.choosing = self.choosing.load(Ordering::Relaxed);
                 if self.watch.feed(bytes, Instant::now()) {
                     (self.on_submit)();
                 }

@@ -211,6 +211,25 @@ def under(x, y):
     return user32.GetAncestor(user32.WindowFromPoint(wintypes.POINT(int(x), int(y))), 2)
 
 
+user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+
+
+def screen_size():
+    return user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+
+
+def set_auto_hide(on):
+    class Bar(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("window", wintypes.HWND), ("message", wintypes.UINT),
+                    ("edge", wintypes.UINT), ("rect", wintypes.RECT), ("param", wintypes.LPARAM)]
+
+    bar = Bar(window=user32.FindWindowW("Shell_TrayWnd", None), param=1 if on else 2)
+    bar.size = ctypes.sizeof(bar)
+    ctypes.windll.shell32.SHAppBarMessage(10, ctypes.byref(bar))
+
+
 def assert_band_on_top(perch):
     overlay = user32.FindWindowW(None, "Perch")
 
@@ -260,7 +279,7 @@ def main(perch):
     subprocess.Popen(["notepad.exe"])
     editor = until(lambda: window_titled("Notepad"), "メモ帳が開かない")
     terminal_process = subprocess.Popen(
-        ["conhost.exe", "wsl.exe", "-d", DISTRO, "--cd", "~/shop", "--exec", "bash", "-ic", "claude; exec bash"]
+        ["conhost.exe", "wsl.exe", "-d", DISTRO, "--cd", "~/shop", "--exec", "bash", "-ic", r"printf '\033]0;shop\007'; claude; exec bash"]
     )
     terminal = until(lambda: next((w for w in map(window_titled, ("shop", "conhost", "claude")) if w), None), "ターミナルが開かない")
 
@@ -377,10 +396,35 @@ def main(perch):
         assert "claude" in wsl("ps -ef")
         perch.start()
         until(lambda: perch.overlay.locator(".count.calling").count(), "未処理が戻らない")
+        # 開き直した後は窓の記録がないので、題名から探す。
+        activate(editor)
+        perch.open_list()
+        click(*perch.spot(perch.overlay.locator(".list").get_by_role("button", name="ターミナル")))
+        until(lambda: front()[0] == terminal, "開き直した後、端末が前に出ない", 3)
         perch.open_list()
         click(*perch.spot(perch.overlay.get_by_role("button", name="りんご")))
         until(lambda: perch.overlay.get_by_text("回答: りんご").count(), "返答が届かない")
         shot("11-再起動後")
+
+    @check("タスクバーを自動的に隠す設定では、最大化した窓の上に帯が残り、全画面の時は消える")
+    def _():
+        hidden = lambda: perch.overlay.locator(".slot.hidden").count()
+        style = user32.GetWindowLongPtrW(editor, -16)
+        set_auto_hide(True)
+        try:
+            activate(editor)
+            user32.ShowWindow(editor, 3)
+            time.sleep(1.5)
+            shot("13-自動的に隠す設定で最大化")
+            assert not hidden(), "最大化した窓で帯が消えた"
+            user32.SetWindowLongPtrW(editor, -16, style & ~0x00C40000 | 0x01000000)
+            user32.SetWindowPos(editor, 0, 0, 0, *screen_size(), 0x0020)
+            until(hidden, "全画面でも帯が残る", 3)
+        finally:
+            user32.SetWindowLongPtrW(editor, -16, style)
+            user32.ShowWindow(editor, 9)
+            set_auto_hide(False)
+        until(lambda: not hidden(), "全画面を終えても帯が戻らない", 3)
 
     @check("エクスプローラーを再起動しても、帯が戻る")
     def _():
@@ -396,6 +440,7 @@ def main(perch):
 
     @check("すべての CLI が終わると、WSL は自分で止まる")
     def _():
+        assert running()
         subprocess.run(["taskkill", "/F", "/T", "/PID", str(terminal_process.pid)], capture_output=True)
         started = time.time()
         until(lambda: perch.overlay.locator(".band .seat").count() == 0, "鳥が残っている")

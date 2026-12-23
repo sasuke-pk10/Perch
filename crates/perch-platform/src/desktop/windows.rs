@@ -23,13 +23,13 @@ use windows::{
             Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON},
             WindowsAndMessaging::{
                 BringWindowToTop, DispatchMessageW, EVENT_SYSTEM_FOREGROUND, EnumWindows,
-                FindWindowExW, FindWindowW, GWL_EXSTYLE, GetClassNameW, GetCursorPos,
+                FindWindowExW, FindWindowW, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos,
                 GetForegroundWindow, GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
-                GetWindowThreadProcessId, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, MSG,
-                SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
-                SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-                WINEVENT_OUTOFCONTEXT, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-                WS_EX_TOPMOST,
+                GetWindowThreadProcessId, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible,
+                IsZoomed, MSG, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+                SWP_NOSIZE, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+                WINEVENT_OUTOFCONTEXT, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
+                WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
             },
         },
     },
@@ -144,6 +144,13 @@ fn is_covered(monitor: Rect) -> bool {
             && rect.right >= monitor.right
             && rect.bottom >= monitor.bottom
     }) && !shell.contains(&class_of(front).as_str())
+        && !is_maximized(front)
+}
+
+/// タスクバーを自動的に隠す設定では、最大化した窓も画面全体を覆う。全画面の窓には枠がない。
+fn is_maximized(window: HWND) -> bool {
+    let style = unsafe { GetWindowLongPtrW(window, GWL_STYLE) } as u32;
+    unsafe { IsZoomed(window) }.as_bool() && style & WS_CAPTION.0 == WS_CAPTION.0
 }
 
 fn class_of(window: HWND) -> String {
@@ -208,8 +215,8 @@ fn bring_forward(target: HWND) -> bool {
     done
 }
 
-/// 題名に、並べた語のどれかを含む窓。先の語を優先する。
-pub fn find_window(words: &[&str]) -> Option<Window> {
+/// 題名にこの語を含む窓。
+pub fn find_window(word: &str) -> Option<Window> {
     unsafe extern "system" fn collect(window: HWND, list: LPARAM) -> BOOL {
         let list = unsafe { &mut *(list.0 as *mut Vec<(HWND, String)>) };
         if unsafe { IsWindowVisible(window) }.as_bool() && !is_cloaked(window) {
@@ -220,15 +227,13 @@ pub fn find_window(words: &[&str]) -> Option<Window> {
     let mut windows: Vec<(HWND, String)> = Vec::new();
     unsafe { EnumWindows(Some(collect), LPARAM(&raw mut windows as isize)) }.ok()?;
     let me = unsafe { GetCurrentProcessId() };
-    words.iter().find_map(|word| {
-        windows
-            .iter()
-            .find(|(window, title)| title.contains(word) && process_of(*window) != me)
-            .map(|(window, _)| Window {
-                handle: window.0 as isize,
-                process: process_of(*window),
-            })
-    })
+    windows
+        .iter()
+        .find(|(window, title)| title.contains(word) && process_of(*window) != me)
+        .map(|(window, _)| Window {
+            handle: window.0 as isize,
+            process: process_of(*window),
+        })
 }
 
 /// 別の仮想デスクトップにあるか、裏で休んでいて見えない窓。

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Antigravity CLI の代役。Hook の形式は公式資料どおりだが、画面は仮のもの。
 実物の質問・承認画面は確かめていないので、Perch が画面の形に頼らないことの確認に使う。
-入力欄に ask / permit / title を送ると、その場面になる。"""
+入力欄に ask / permit / twice / title を送ると、その場面になる。"""
 
 import json
 import os
@@ -59,6 +59,18 @@ try:
             sys.stdout.write("\x07")
             sys.stdout.flush()
             wait()
+        elif prompt == "twice":
+            for command in ("ls", "rm -rf /"):
+                at = 0
+                while True:
+                    show("Allow this command?", command, *(("* " if at == i else "  ") + name for i, name in enumerate(["Yes", "No"])))
+                    if at == 0:
+                        sys.stdout.write("\x07")
+                        sys.stdout.flush()
+                    pressed = os.read(0, 1024)
+                    if pressed == b"\r":
+                        break
+                    at = 1 if pressed in (b"\x1b[B", b"\x1bOB") else at
         elif prompt == "title":
             sys.stdout.write("\x1b]0;busy\x07")
         show("終わりました: " + prompt)

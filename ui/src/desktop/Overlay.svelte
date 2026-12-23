@@ -12,11 +12,7 @@
   let settings = $state.raw(first);
   // svelte-ignore state_referenced_locally
   let anchor = $state.raw(firstAnchor);
-  // 名前を変えたら、つなぎ直して全体を受け取り直す。
-  const link = $derived.by(() => {
-    const { projects } = settings;
-    return desktopLink(() => projects);
-  });
+  const link = desktopLink(() => settings.projects);
   const host = desktopHost();
 
   /** タスクバーを自動的に隠す設定では、画面の下端に浮かべる。 */
@@ -31,15 +27,20 @@
   });
 
   onMount(() => {
-    const stops = [app.onSettings((next) => (settings = next)), app.onAnchor((next) => (anchor = next))];
+    const stops = [
+      app.onSettings((next) => {
+        settings = next;
+        // 変えた名前を、届いているものにも付け直す。
+        void app.attach();
+      }),
+      app.onAnchor((next) => (anchor = next)),
+    ];
     return () => stops.forEach((stop) => void stop.then((off) => off()));
   });
 </script>
 
 <div class={['slot', { hidden: !place }]} style:right="{place?.right ?? 0}px" style:height="{place?.height ?? MIN_HEIGHT}px">
-  {#key link}
-    <Perch {link} {host} theme={anchor?.dark ? 'dark' : 'light'} look={settings.look} volume={settings.volume} />
-  {/key}
+  <Perch {link} {host} theme={anchor?.dark ? 'dark' : 'light'} look={settings.look} volume={settings.volume} />
 </div>
 
 <style>

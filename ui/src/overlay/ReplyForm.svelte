@@ -133,7 +133,7 @@
       <button class="act" disabled={!enabled} onclick={() => decide(false)}>{text ? '理由を添えて拒否' : '拒否する'}</button>
     {:else if item.kind === 'plan'}
       <button class={['act', { main: !text }]} disabled={!enabled || !!text} onclick={() => decide(true)}>計画を承認</button>
-      <button class={['act', { main: text }]} disabled={!enabled || !text} onclick={sendText}>修正を伝える</button>
+      <button class={['act', { main: text }]} disabled={!enabled} onclick={() => decide(false)}>{text ? '修正を伝える' : '差し戻す'}</button>
     {:else}
       <button class="act main" disabled={!enabled || (item.kind === 'question' ? !complete : !text)} onclick={sendText}>
         送信

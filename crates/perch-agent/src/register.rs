@@ -9,7 +9,7 @@ use std::{
 use perch_proto::Cli;
 use serde_json::{Map, Value, json};
 
-use crate::{setup, signal::shell_quote};
+use crate::{setup, signal::hook_command};
 
 /// Antigravity の設定の中で、Perch の分だけを見分ける名前。
 const NAME: &str = "perch";
@@ -21,16 +21,10 @@ pub struct Change {
     pub after: Option<String>,
 }
 
-pub fn supports(cli: Cli) -> bool {
-    matches!(cli, Cli::Antigravity | Cli::Kiro)
-}
-
 pub fn adding(cli: Cli, home: &Path) -> io::Result<Change> {
     let command = |name: &str| {
         let program = home.join(setup::PLACE).join("perch");
-        // Perch だけが先に消えても、CLI に失敗を見せない。
-        let program = shell_quote(&program.to_string_lossy());
-        format!("[ ! -x {program} ] || {program} hook {name}")
+        hook_command(&program.to_string_lossy(), name)
     };
     let path = path_of(cli, home)?;
     let before = read(&path)?;
@@ -92,7 +86,9 @@ impl Change {
         }
         match &self.after {
             None => fs::remove_file(&self.path),
-            Some(after) if self.before.is_some() => setup::write_through(&self.path, after),
+            Some(after) if self.before.is_some() => {
+                setup::write_through(&self.path, after.as_bytes())
+            }
             Some(after) => {
                 if let Some(dir) = self.path.parent() {
                     fs::create_dir_all(dir)?;

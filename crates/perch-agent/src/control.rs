@@ -12,19 +12,21 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, Sender},
     },
     thread,
     time::{Duration, Instant},
 };
 
-use perch_proto::{Answer, Cli, DeliveryOutcome, Item, TerminalKey, UiMessage};
+use perch_proto::{Answer, Cli, DeliveryOutcome, Item, ItemDetail, TerminalKey, UiMessage};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     dialog,
     drive::{self, Console},
     inject::{self, Step},
+    menu::Menu,
     relay::{Inbox, Injection, Outcome},
     screen::{Screen, Snapshot},
     session::Tracker,
@@ -37,6 +39,8 @@ const ARRIVES_WITHIN: Duration = Duration::from_secs(4);
 const LOOK_EVERY: Duration = Duration::from_millis(250);
 /// 音が鳴ってから、完了や質問の知らせが届くまでの猶予。
 const REASON_WITHIN: Duration = Duration::from_millis(1500);
+/// 予告のあった承認を読み取れないまま選択肢が出続けたら、形が変わったものとして知らせる。
+const UNREAD_FOR: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -88,6 +92,7 @@ struct Service {
     tracker: Tracker,
     /// 返答は1つずつ書き込む。
     hand: Arc<Mutex<()>>,
+    choosing: Arc<AtomicBool>,
 }
 
 /// 待ち受けている間だけ存在するソケット。
@@ -120,7 +125,9 @@ pub fn serve(
         wake: Arc::new(wake),
         tracker,
         hand: Arc::default(),
+        choosing: Arc::default(),
     };
+    let choosing = service.choosing.clone();
     let watcher = service.clone();
     thread::Builder::new().spawn(move || watcher.watch_dialogs())?;
     let ears = service.clone();
@@ -137,6 +144,7 @@ pub fn serve(
         Inbox {
             injections: received,
             wake: woken,
+            choosing,
         },
     ))
 }
@@ -211,16 +219,25 @@ impl Service {
             self.tracker.refuse_reply(item_id, reply_id);
             return;
         };
-        let is_key = matches!(answer, Answer::Key { .. });
+        // 待ちは、決めるキーを送って画面が進んだら終わったとみなす。
+        let done = match answer {
+            Answer::Key { key } => matches!(key, TerminalKey::Enter | TerminalKey::Escape),
+            _ => true,
+        };
+        let by_screen = item.detail == ItemDetail::Waiting || matches!(answer, Answer::Key { .. });
+        let rivals = self.tracker.others(item_id);
         let prompts = self.tracker.prompts();
-        let outcome = match drive::answer(self, cli, &item, answer) {
+        let outcome = match drive::answer(self, cli, &item, &rivals, answer) {
             Err(outcome) => outcome,
-            Ok(()) if is_key => DeliveryOutcome::Delivered,
+            Ok(()) if by_screen => DeliveryOutcome::Delivered,
             Ok(()) if self.has_arrived(cli, &item, answer, prompts) => DeliveryOutcome::Delivered,
             Ok(()) => DeliveryOutcome::Unconfirmed,
         };
-        self.tracker
-            .finish_reply(item_id, reply_id, outcome, !is_key);
+        // 次のキーを、古い画面の写しを見て選ばせない。
+        if by_screen && let Some(seen) = self.screen.snapshot() {
+            self.tracker.refresh(&seen.rows);
+        }
+        self.tracker.finish_reply(item_id, reply_id, outcome, done);
     }
 
     /// CLI が受け取った証拠を待つ。
@@ -248,15 +265,33 @@ impl Service {
         };
         // 質問を Hook で知らせてくれない CLI は、画面を見続ける。
         let by_screen = cli == Cli::Codex;
+        let mut unread_since = None;
+        let mut told = false;
         loop {
             if !by_screen {
+                if !self.tracker.is_needed() {
+                    self.choosing.store(false, Ordering::Relaxed);
+                }
                 self.tracker.wait_until_needed();
             }
             if let Some(seen) = self.screen.snapshot() {
+                let choosing = Menu::read(&seen.rows).is_some();
+                self.choosing.store(choosing, Ordering::Relaxed);
+                self.tracker.refresh(&seen.rows);
                 if by_screen {
-                    self.tracker.show_dialog(dialog::codex(&seen.rows), |item| {
-                        drive::is_shown(cli, item, &seen.rows)
-                    });
+                    let dialog = dialog::codex(&seen.rows);
+                    if choosing && dialog.is_none() && self.tracker.expects() {
+                        let since = *unread_since.get_or_insert_with(Instant::now);
+                        if !told && since.elapsed() >= UNREAD_FOR {
+                            told = true;
+                            self.tracker
+                                .call(self.tracker.heard(), "", seen.rows.clone());
+                        }
+                    } else {
+                        (unread_since, told) = (None, false);
+                    }
+                    self.tracker
+                        .show_dialog(dialog, |item| drive::is_shown(cli, item, &seen.rows));
                 }
                 self.tracker.look(Instant::now(), |item| {
                     drive::is_shown(cli, item, &seen.rows)

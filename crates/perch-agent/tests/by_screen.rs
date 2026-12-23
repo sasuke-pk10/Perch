@@ -108,12 +108,7 @@ fn 登録していなくても_音で呼ばれたら入力待ちとして知ら�
     let item = screen.item();
     assert_eq!(item.detail, ItemDetail::Waiting);
     assert!(shown(&item).contains("Allow this command?"));
-    screen.send(
-        &item,
-        Answer::Text {
-            text: "はい".into(),
-        },
-    );
+    screen.send(&item, Answer::Text { text: "Yes".into() });
     let outcome = screen.wait(|message| match message {
         AgentMessage::Delivery { outcome, .. } => Some(outcome),
         _ => None,
@@ -123,6 +118,33 @@ fn 登録していなくても_音で呼ばれたら入力待ちとして知ら�
     assert_eq!(outcome, DeliveryOutcome::Unconfirmed);
     std::thread::sleep(std::time::Duration::from_secs(1));
     assert!(!terminal.text().contains("終わりました"));
+}
+
+#[test]
+fn 続けて許可を求められても_見ていないものを認めない() {
+    let home = Home::new("antigravity", "twice");
+    let (terminal, mut screen) = home.start();
+    let enter = || Answer::Key {
+        key: TerminalKey::Enter,
+    };
+    terminal.type_in("twice\r");
+    let first = screen.item();
+    assert!(shown(&first).contains("ls"));
+    assert_eq!(screen.reply(&first, enter()), DeliveryOutcome::Delivered);
+    let second = screen.wait(|message| match message {
+        AgentMessage::ItemChanged { item } if item.id != first.id => Some(item),
+        _ => None,
+    });
+    assert!(shown(&second).contains("rm -rf"));
+    assert_eq!(screen.reply(&first, enter()), DeliveryOutcome::NotWritten);
+    assert!(!terminal.text().contains("終わりました"));
+    let down = Answer::Key {
+        key: TerminalKey::Down,
+    };
+    screen.send(&second, down);
+    let moved = screen.item();
+    assert_eq!(moved.id, second.id);
+    assert!(shown(&moved).contains("* No"), "選んだ位置が写しに出ない");
 }
 
 #[test]

@@ -139,3 +139,19 @@ fn 確かめていない古い版には_hook_を渡さない() {
     // Hook が動けば全文になるので、画面で省かれたままなら渡していない。
     assert!(command(&screen.item()).len() < 80);
 }
+
+#[test]
+fn 承認画面の文言が変わっても_待っていることは知らせる() {
+    let (terminal, mut screen) = codex("odd", TRUSTED);
+    terminal.type_in("odd\r");
+    let item = screen.item();
+    assert_eq!(item.detail, ItemDetail::Waiting);
+    screen.send(
+        &item,
+        Answer::Key {
+            key: perch_proto::TerminalKey::Enter,
+        },
+    );
+    delivered(&screen);
+    terminal.wait_for("進んだ");
+}

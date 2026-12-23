@@ -13,6 +13,7 @@
     inbox: Inbox;
     item: Item;
     session: Session;
+    hint: string;
     color: string;
     open: boolean;
     now: number;
@@ -26,7 +27,7 @@
     ondismiss: () => void;
   }
   let {
-    inbox, item, session, color, open, now, speed, look,
+    inbox, item, session, hint, color, open, now, speed, look,
     draft = $bindable(),
     ontoggle, onanswer, onpeek, onjump, ondismiss,
   }: Props = $props();
@@ -44,6 +45,7 @@
     <span class="lines">
       <span class="who">
         <b>{session.project}</b>
+        {#if hint}<span class="hint">{hint}</span>{/if}
         <span class={['kind', { call: posture === 'waiting', fault: posture === 'failed' }]}>
           {kindLabel[item.kind]}
         </span>
@@ -66,8 +68,8 @@
         <BodyView body={item.body} />
       {/if}
 
-      {#if deliveryNote(delivery, session.cli)}
-        <p class="note" role="status">{deliveryNote(delivery, session.cli)}</p>
+      {#if deliveryNote(delivery, session.cli, item.kind)}
+        <p class="note" role="status">{deliveryNote(delivery, session.cli, item.kind)}</p>
       {:else if !item.replyable}
         <p class="note">この項目は端末でだけ答えられます。</p>
       {/if}
@@ -78,7 +80,7 @@
 
       <p class="more">
         {#if item.body}
-          <button class="link" onclick={onpeek}>{item.body.type === 'markdown' ? '全文を開く' : '画面を大きく開く'}</button>
+          <button class="link" onclick={onpeek}>{item.kind === 'approval' ? '内容をすべて見る' : item.body.type === 'markdown' ? '全文を開く' : '画面を大きく開く'}</button>
         {/if}
         <button class="link" onclick={onjump}>ターミナルへ移動</button>
         {#if !needsAnswer(item.kind) || item.kind === 'waiting'}
@@ -125,6 +127,13 @@
   }
   .who b {
     overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .hint {
+    overflow: hidden;
+    color: var(--ink-soft);
+    font-size: 12px;
     text-overflow: ellipsis;
     white-space: nowrap;
   }

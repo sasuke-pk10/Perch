@@ -63,7 +63,7 @@ pub fn response(cli: Cli, event: &Value) -> Option<Value> {
 
 /// `--settings` で渡す Hook。利用者の設定ファイルは変えない。
 pub fn claude_settings(program: &str) -> Value {
-    let command = format!("{} hook claude", shell_quote(program));
+    let command = hook_command(program, "claude");
     let hook = json!([{ "hooks": [{ "type": "command", "command": command, "timeout": 5 }] }]);
     let hooks: serde_json::Map<_, _> = CLAUDE_EVENTS
         .iter()
@@ -85,6 +85,8 @@ const CLAUDE_EVENTS: [&str; 8] = [
 
 fn claude(event: &Value) -> Option<Signal> {
     Some(match text(event, "hook_event_name").as_str() {
+        // 会話を縮めた時にも届くが、作業は続いている。
+        "SessionStart" if event["source"] == "compact" => return None,
         "SessionStart" => Signal::Started,
         "UserPromptSubmit" => Signal::Prompted,
         "PermissionRequest" => Signal::Asked(ask(event)),
@@ -158,7 +160,7 @@ fn codex(event: &Value) -> Option<Signal> {
 /// 起動時の `-c` で渡す Hook。初回に Codex 自身の確認画面で利用者が認めるまで動かない。
 /// 認めたものと同じだと見分けられるよう、内容は起動のたびに変えない。
 pub fn codex_overrides(program: &str) -> Vec<String> {
-    let command = json!(format!("{} hook codex", shell_quote(program)));
+    let command = json!(hook_command(program, "codex"));
     CODEX_EVENTS
         .iter()
         .map(|event| {
@@ -195,7 +197,8 @@ fn ask(event: &Value) -> Ask {
                 .into_iter()
                 .find_map(|text| first_line(&text).map(str::to_owned))
                 .unwrap_or_else(|| tool.clone());
-            (ItemDetail::Approval { tool, command }, summary, None)
+            let body = rest(input, &command);
+            (ItemDetail::Approval { tool, command }, summary, body)
         }
     };
     Ask {
@@ -230,9 +233,49 @@ fn questions(value: &Value) -> Vec<Question> {
         .collect()
 }
 
+const SUBJECTS: [&str; 5] = ["command", "file_path", "notebook_path", "url", "query"];
+
+/// 見出しに出ない入力。隠れたまま許可させないよう、すべて本文で見せる。
+fn rest(input: &Value, subject: &str) -> Option<Body> {
+    let mut left = input.as_object()?.clone();
+    left.remove("description");
+    let shown = SUBJECTS
+        .iter()
+        .find(|field| left.get(**field).is_some_and(|value| value == subject))?;
+    left.remove(*shown);
+    let mut parts = Vec::new();
+    for (field, title) in [
+        ("old_string", "変更前"),
+        ("new_string", "変更後"),
+        ("content", "書き込む内容"),
+        ("new_source", "書き込む内容"),
+    ] {
+        if let Some(Value::String(text)) = left.get(field) {
+            parts.push(format!("**{title}**\n\n{}", fenced(text)));
+            left.remove(field);
+        }
+    }
+    if !left.is_empty() {
+        let left = serde_json::to_string_pretty(&left).unwrap_or_default();
+        parts.push(format!("**そのほかの指定**\n\n{}", fenced(&left)));
+    }
+    markdown(parts.join("\n\n"))
+}
+
+/// 中の ` で途切れない囲み。
+fn fenced(text: &str) -> String {
+    let longest = text
+        .split(|c| c != '`')
+        .map(str::len)
+        .max()
+        .unwrap_or_default();
+    let fence = "`".repeat(longest.max(2) + 1);
+    format!("{fence}\n{text}\n{fence}")
+}
+
 /// 何を許可するのか。知らないツールでは、入力をすべて見せて判断を任せる。
 fn subject(input: &Value) -> String {
-    ["command", "file_path", "notebook_path", "url", "query"]
+    SUBJECTS
         .iter()
         .find_map(|field| input[*field].as_str())
         .map_or_else(
@@ -265,7 +308,13 @@ fn text(value: &Value, field: &str) -> String {
     value[field].as_str().unwrap_or_default().to_owned()
 }
 
-pub fn shell_quote(text: &str) -> String {
+/// CLI の動作中に Perch だけが消えても、CLI に失敗を見せない。
+pub fn hook_command(program: &str, cli: &str) -> String {
+    let program = shell_quote(program);
+    format!("[ ! -x {program} ] || {program} hook {cli}")
+}
+
+fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
@@ -329,6 +378,49 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn 見出しに出ない入力は_本文で必ず見せる() {
+        let body = |tool: &str, input: Value| {
+            let ask = asked(json!({
+                "hook_event_name": "PermissionRequest", "tool_name": tool, "tool_input": input,
+            }));
+            match ask.body {
+                Some(Body::Markdown { text }) => text,
+                None => String::new(),
+                other => panic!("{other:?}"),
+            }
+        };
+        let edit = body(
+            "Edit",
+            json!({ "file_path": "/a", "old_string": "古い", "new_string": "```\n新しい", "replace_all": true }),
+        );
+        assert!(edit.contains("**変更前**\n\n```\n古い\n```"), "{edit}");
+        assert!(edit.contains("````\n```\n新しい\n````"), "{edit}");
+        assert!(edit.contains("replace_all"), "{edit}");
+        let post = body(
+            "mcp__web__post",
+            json!({ "url": "https://a", "body": "秘密" }),
+        );
+        assert!(
+            post.contains("秘密") && !post.contains("https://a"),
+            "{post}"
+        );
+        assert_eq!(
+            body("Bash", json!({ "command": "ls", "description": "一覧" })),
+            ""
+        );
+    }
+
+    #[test]
+    fn 会話を縮めた知らせで_作業中の表示を変えない() {
+        let start = |source: &str| {
+            let event = json!({ "hook_event_name": "SessionStart", "source": source });
+            read(Cli::Claude, &event)
+        };
+        assert_eq!(start("compact"), None);
+        assert_eq!(start("startup"), Some(Signal::Started));
     }
 
     #[test]

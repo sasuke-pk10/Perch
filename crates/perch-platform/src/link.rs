@@ -20,6 +20,8 @@ const WAKE_EVERY: Duration = Duration::from_millis(500);
 const LIST_EVERY: Duration = Duration::from_secs(10);
 const RETRY_FIRST: Duration = Duration::from_secs(1);
 const RETRY_LAST: Duration = Duration::from_secs(30);
+/// 待ち時間がここまで延びたら、3回続けて失敗しているので画面に出す。
+const TROUBLED_AT: Duration = Duration::from_secs(4);
 
 /// `bridge` を起動するシェルが返す、つながらない理由。
 pub const NOT_INSTALLED: i32 = 101;
@@ -91,6 +93,11 @@ pub fn start(
     show: impl FnMut(&Hub, ToUi) + Send + 'static,
 ) -> io::Result<Link> {
     fs::create_dir_all(&wake_dir)?;
+    // 動いていない間に残った合図では、もう止まっている WSL を起こしてしまう。
+    // 動いているものには、合図がなくても最初につなぐ。
+    for entry in fs::read_dir(&wake_dir)?.flatten() {
+        let _ = fs::remove_file(entry.path());
+    }
     let (sender, events) = mpsc::channel();
     let link = Link(sender.clone());
     let manager = Manager {
@@ -140,7 +147,9 @@ impl<S: Sources> Manager<S> {
         let messages = match event {
             Event::Said(name, message) => {
                 self.waits.remove(&name);
-                self.hub.receive(&name, message)
+                let mut messages = self.hub.reached(&name);
+                messages.extend(self.hub.receive(&name, message));
+                messages
             }
             Event::Closed(name, code) => return self.closed(&name, code),
             Event::ShowEverything => self.hub.everything(),
@@ -214,7 +223,7 @@ impl<S: Sources> Manager<S> {
                 };
                 self.peers.insert(name.to_owned(), peer);
             }
-            Err(_) => self.retry_later(name),
+            Err(error) => self.retry_later(name, &error.to_string()),
         }
     }
 
@@ -256,12 +265,15 @@ impl<S: Sources> Manager<S> {
                 }
             }
             Some(NOT_INSTALLED) => self.forget(name),
-            Some(OUTDATED) if self.sources.update(name).is_ok() => self.connect(name),
-            _ => self.retry_later(name),
+            Some(OUTDATED) => match self.sources.update(name) {
+                Ok(()) => self.connect(name),
+                Err(error) => self.retry_later(name, &error.to_string()),
+            },
+            _ => self.retry_later(name, "WSL 側の Perch が途中で終わりました"),
         }
     }
 
-    fn retry_later(&mut self, name: &str) {
+    fn retry_later(&mut self, name: &str, reason: &str) {
         let wait = self
             .waits
             .get(name)
@@ -269,14 +281,18 @@ impl<S: Sources> Manager<S> {
         self.waits.insert(name.to_owned(), wait);
         self.peers
             .insert(name.to_owned(), Peer::Retrying(Instant::now() + wait));
-        let messages = self.hub.lost(name);
+        let mut messages = self.hub.lost(name);
+        if wait >= TROUBLED_AT {
+            messages.extend(self.hub.unreachable(name, reason));
+        }
         self.tell(messages);
     }
 
     fn forget(&mut self, name: &str) {
         self.peers.remove(name);
         self.waits.remove(name);
-        let messages = self.hub.ended(name);
+        let mut messages = self.hub.reached(name);
+        messages.extend(self.hub.ended(name));
         self.tell(messages);
     }
 

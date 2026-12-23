@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Claude Code 2.1.357 の画面・キー操作・Hook を写し取った代役。
 実物にログインできない GitHub Actions で、検知から返答までを確かめるために使う。
-入力欄に ask / pair / multi / bash / plan / error のどれかを送ると、その場面になる。"""
+入力欄に ask / pair / multi / bash / edit / twin / plan / error のどれかを送ると、その場面になる。"""
 
 import json
 import os
@@ -197,6 +197,23 @@ def turn(prompt):
             return stop("拒否: " + why)
         hook("PostToolUse", **tool)
         return stop(["今回だけ許可", "ずっと許可"][choice])
+    if prompt == "edit":
+        tool = {"tool_name": "Edit", "tool_input": {"file_path": "/work/shop/src/a.txt", "old_string": "古い", "new_string": "新しい"}}
+        hook("PermissionRequest", **tool)
+        head = [" Edit file", " src/a.txt", " - 古い", " + 新しい", " Do you want to make this edit to a.txt?"]
+        choice, _ = menu(head, ["Yes", "Yes, allow all edits during this session", "No"], amend=True)
+        hook("PostToolUse", **tool)
+        return stop("編集を許可" if choice == 0 else "編集を拒否")
+    if prompt == "twin":
+        # 手伝いの2つが同時に許可を求め、画面には1つずつ出る。
+        tools = [{"tool_name": "Bash", "tool_input": {"command": "cd /home/me/work/my-project && " + rest}} for rest in ("npm test", "rm -rf build")]
+        for tool in tools:
+            hook("PermissionRequest", **tool)
+        for tool in tools:
+            choice, _ = menu([" Bash command", " " + tool["tool_input"]["command"], " Do you want to proceed?"], ["Yes", "No"], amend=True)
+            if choice == 0:
+                hook("PostToolUse", **tool)
+        return stop("終わり")
     if prompt == "plan":
         plan = "# 手順\n\n1. 直す\n2. 確かめる"
         hook("PermissionRequest", tool_name="ExitPlanMode", tool_input={"plan": plan})

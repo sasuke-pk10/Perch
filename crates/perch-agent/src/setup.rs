@@ -24,42 +24,37 @@ pub fn setup(wake: &Path) -> io::Result<()> {
         wake.as_os_str().as_encoded_bytes(),
     )?;
     fs::write(home.place().join("init.sh"), init_script())?;
-    for rc in home.shell_files() {
-        let text = fs::read_to_string(&rc)?;
-        let line = format!("[ ! -r ~/{PLACE}/init.sh ] || . ~/{PLACE}/init.sh {MARK}");
-        if !text.lines().any(|known| known == line) {
-            let text = without_mark(&text);
-            let gap = if text.is_empty() || text.ends_with('\n') {
-                ""
-            } else {
-                "\n"
-            };
-            write_through(&rc, &format!("{text}{gap}{line}\n"))?;
+    let line = format!("[ ! -r ~/{PLACE}/init.sh ] || . ~/{PLACE}/init.sh {MARK}");
+    let shells = home.change_shells(|text| {
+        let mut text = without_mark(text);
+        if !text.is_empty() && !text.ends_with(b"\n") {
+            text.push(b'\n');
         }
-    }
+        text.extend(line.as_bytes());
+        text.push(b'\n');
+        text
+    });
     if home.0.join(".config/fish").is_dir() {
         let fish = home.fish_file();
         fs::create_dir_all(fish.parent().unwrap_or(&home.0))?;
         fs::write(fish, fish_script())?;
     }
-    Ok(())
+    shells.map_err(|error| {
+        io::Error::other(format!(
+            "{error}\nほかの準備は済んでいます。このシェルでも使うには、設定に次の行を足してください。\n{line}"
+        ))
+    })
 }
 
 pub fn remove() -> io::Result<()> {
     let home = Home::find()?;
-    for rc in home.shell_files() {
-        let text = fs::read_to_string(&rc)?;
-        let rest = without_mark(&text);
-        if rest != text {
-            write_through(&rc, &rest)?;
-        }
-    }
-    // 読めない設定が1つあっても、ほかは取り除いてから知らせる。
+    // 変えられない設定が1つあっても、ほかは取り除いてから知らせる。
+    let shells = home.change_shells(without_mark);
     let hooks = [Cli::Antigravity, Cli::Kiro]
         .map(|cli| register::removing(cli, &home.0).and_then(|change| change.apply()));
     ignore_missing(fs::remove_file(home.fish_file()))?;
     ignore_missing(fs::remove_dir_all(home.place()))?;
-    hooks.into_iter().collect()
+    hooks.into_iter().chain([shells]).collect()
 }
 
 /// CLI の起動を止めないよう、置けなくても何も言わない。
@@ -97,23 +92,55 @@ impl Home {
             .collect()
     }
 
+    /// 変えられないものがあっても、残りを変えてから知らせる。
+    fn change_shells(&self, change: impl Fn(&[u8]) -> Vec<u8>) -> io::Result<()> {
+        let failed: Vec<String> = self
+            .shell_files()
+            .iter()
+            .filter_map(|rc| {
+                let changed = fs::read(rc).and_then(|text| {
+                    let next = change(&text);
+                    if next == text {
+                        return Ok(());
+                    }
+                    write_through(rc, &next)
+                });
+                changed
+                    .err()
+                    .map(|error| format!("{} を変えられませんでした: {error}", rc.display()))
+            })
+            .collect();
+        if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(io::Error::other(failed.join("\n")))
+        }
+    }
+
     fn fish_file(&self) -> PathBuf {
         self.0.join(".config/fish/conf.d/perch.fish")
     }
 }
 
 /// 設定ファイルがリンクで管理されていても壊さないよう、置き換えずに中身を書く。
-pub fn write_through(path: &Path, text: &str) -> io::Result<()> {
+pub fn write_through(path: &Path, text: &[u8]) -> io::Result<()> {
+    // 書けないファイルのそばに、控えだけを残さない。
+    fs::OpenOptions::new().write(true).open(path)?;
     let backup = path.with_extension("perch-backup");
     fs::copy(path, &backup)?;
     fs::write(path, text)?;
     fs::remove_file(backup)
 }
 
-fn without_mark(text: &str) -> String {
-    text.split_inclusive('\n')
-        .filter(|line| !(line.trim_end().ends_with(MARK) && line.contains(PLACE)))
-        .collect()
+/// 文字コードが UTF-8 でない設定も壊さないよう、バイトのまま扱う。
+fn without_mark(text: &[u8]) -> Vec<u8> {
+    text.split_inclusive(|byte| *byte == b'\n')
+        .filter(|line| {
+            let line = String::from_utf8_lossy(line);
+            !(line.trim_end().ends_with(MARK) && line.contains(PLACE))
+        })
+        .collect::<Vec<_>>()
+        .concat()
 }
 
 fn ignore_missing(result: io::Result<()>) -> io::Result<()> {
@@ -123,7 +150,8 @@ fn ignore_missing(result: io::Result<()>) -> io::Result<()> {
     }
 }
 
-/// いつものコマンド名のまま包む。利用者が別名を付けていれば、その中身ごと包む。
+/// いつものコマンド名のまま包む。別名は、同じ名前の CLI をそのまま指す時だけ中身ごと包む。
+/// 利用者が作った関数や、ほかの仕掛けを通す別名は、包むと壊れるので触らない。
 fn init_script() -> String {
     let commands = COMMANDS.join(" ");
     format!(
@@ -135,11 +163,14 @@ if [ -n "$BASH_VERSION$ZSH_VERSION" ] && [ -x ~/{PLACE}/perch ]; then
   for _perch_cli in {commands}; do
     if _perch_alias=$(alias "$_perch_cli" 2>/dev/null) && [ -n "$_perch_alias" ]; then
       eval "_perch_alias=${{_perch_alias#*=}}"
-      case "$_perch_alias" in
-        _perch_wrap\ * | *[\;\&\|\=]*) ;;
-        *) alias "$_perch_cli=_perch_wrap $_perch_alias" ;;
+      case "${{_perch_alias%% *}}" in
+        "$_perch_cli" | /*/"$_perch_cli" | "~"/*/"$_perch_cli")
+          case "$_perch_alias" in
+            *[\;\&\|]*) ;;
+            *) alias "$_perch_cli=_perch_wrap $_perch_alias" ;;
+          esac ;;
       esac
-    else
+    elif ! typeset -f "$_perch_cli" >/dev/null 2>&1; then
       eval "function $_perch_cli {{ _perch_wrap $_perch_cli \"\$@\"; }}"
     fi
   done
@@ -154,7 +185,7 @@ fn fish_script() -> String {
         .iter()
         .map(|name| {
             format!(
-                "function {name}\n  if test -x ~/{PLACE}/perch\n    ~/{PLACE}/perch wrap {name} $argv\n  else\n    command {name} $argv\n  end\nend\n"
+                "if not functions -q {name}\n  function {name}\n    if test -x ~/{PLACE}/perch\n      ~/{PLACE}/perch wrap {name} $argv\n    else\n      command {name} $argv\n    end\n  end\nend\n"
             )
         })
         .collect();

@@ -14,7 +14,10 @@
   let problem = $state('');
   let hooks = $state<Record<string, HookChange>>({});
   let opened = $state('');
-  const callers = [['antigravity', 'Antigravity'], ['kiro', 'Kiro']] as const;
+  const callers = [
+    ['antigravity', 'Antigravity', '承認待ちに気づくには、~/.gemini/antigravity-cli/settings.json で "notifications": true にして、音を鳴らす必要があります。'],
+    ['kiro', 'Kiro', '承認待ちが届くのは、Kiro CLI 3.4.0 以降です。'],
+  ] as const;
 
   const dark = matchMedia('(prefers-color-scheme: dark)');
   let theme = $state(dark.matches ? 'dark' : 'light');
@@ -88,7 +91,7 @@
     <p>
       WSL のホームに Perch を1つ置き、シェルの設定に1行足します。claude、agy、codex、kiro-cli
       を、いつもの名前のまま Perch が見守れるようになります。Codex は、次に起動した時に Hook の確認画面を出します。
-      そこで Perch の分を認めると、完了も届きます。
+      そこで Perch の分を認めると、完了も届きます。同じ名前の関数を自分で作っている CLI には、手を加えません。
     </p>
     {#each distributions ?? [] as { name, running } (name)}
       <div class="row">
@@ -105,7 +108,7 @@
         {#if note[name]}<p class="note" role="status">{note[name]}</p>{/if}
       </div>
       {#if installed[name]}
-        {#each callers as [cli, label] (cli)}
+        {#each callers as [cli, label, need] (cli)}
           {const key = $derived(`${name}/${cli}`)}
           {const change = $derived(hooks[key])}
           {const on = $derived(change !== undefined && change.before === change.after)}
@@ -121,6 +124,7 @@
                 質問と完了も知らせる
               </button>
             {/if}
+            <p class="need">{need}</p>
             {#if opened === key && change}
               <div class="review">
                 <p>{change.before === null ? '次のファイルを作ります。' : '次のファイルに書き足します。元の内容は変えません。'}<br /><code>{change.path}</code></p>
@@ -135,6 +139,11 @@
     {:else}
       <p class="soft">{distributions ? 'WSL が見つかりません。WSL を入れてから、この画面を開き直してください。' : '調べています…'}</p>
     {/each}
+    <p class="need">
+      Perch を Windows から削除する前に、「取り除く」を押してください。削除した後は、WSL で
+      <code>~/.local/share/perch/perch remove</code> を実行すると元に戻ります。
+    </p>
+    <p class="need">サインインした時から動かすには、Windows の設定の「アプリ」→「スタートアップ」で Perch をオンにします。</p>
   </section>
 
   <section>
@@ -228,6 +237,14 @@
     margin: 0;
     color: var(--ink);
     overflow-wrap: anywhere;
+  }
+  .need {
+    flex-basis: 100%;
+    margin: 0;
+    font-size: 12px;
+  }
+  .need + .need {
+    margin-top: 6px;
   }
   .caller {
     padding: 4px 0 4px 16px;

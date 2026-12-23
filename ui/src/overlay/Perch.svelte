@@ -17,7 +17,7 @@
   import { trackShape } from './shape';
   import { chirp } from './sound';
   import './tokens.css';
-  import { announcement, plumageFor } from './wording';
+  import { announcement, plumageFor, twinHint } from './wording';
 
   interface Props {
     link: Link;
@@ -44,6 +44,7 @@
   let peekItem = $state<string>();
   let drafts = $state<Record<string, Draft>>({});
   let label = $state('');
+  let unreachable = $state.raw<Record<string, string>>({});
   let now = $state(Date.now());
   let root: HTMLElement;
   let hoverTimer: ReturnType<typeof setTimeout> | undefined;
@@ -74,7 +75,9 @@
         // 切れている間に届いた分は、つなぎ直した時にまとめて1回だけ知らせる。
         const added = inOrder(changed.filter((item) => !known.has(item.id) && !item.resolvedInTerminal));
         if (added.length > 0 && inbox.connection !== 'incompatible') announce(added);
+        if (message.type === 'delivery' && message.outcome !== 'delivered') failed(message);
       },
+      unreachable: (reasons) => (unreachable = reasons),
       lost: () => (inbox = disconnected(inbox)),
     });
     const stopTracking = trackShape(root, host.shape);
@@ -105,9 +108,20 @@
     chirp(items[0]!.kind, volume);
     if (listOpen || peekItem) return;
     arrivals = label ? [...arrivals, ...items] : items;
-    label = announcement(arrivals, (entry) => sessionOf(entry)?.project ?? '');
+    say(announcement(arrivals, (entry) => sessionOf(entry)?.project ?? ''));
+  }
+  function say(text: string) {
+    label = text;
     clearTimeout(labelTimer);
     labelTimer = setTimeout(() => (label = ''), ANNOUNCE_FOR);
+  }
+  /** 一覧を閉じた後に返答の失敗が分かっても、気づけるようにする。 */
+  function failed({ itemId, replyId }: { itemId: string; replyId: string }) {
+    if (inbox.deliveries[itemId]?.replyId !== replyId || listOpen || peekItem) return;
+    openItem = itemId;
+    chirp('error', volume);
+    arrivals = [];
+    say('返答を確かめてください');
   }
 
   function openList() {
@@ -154,7 +168,7 @@
   function answer(item: Item, content: Answer) {
     const replyId = crypto.randomUUID();
     inbox = replySent(inbox, replyId, item.id, content);
-    link.send({ type: 'reply', replyId, itemId: item.id, answer: content });
+    void link.send({ type: 'reply', replyId, itemId: item.id, answer: content });
     // 項目が減って一覧が縮んでも、残りを続けて処理できるようにする。
     if (pendingCount > 1) pinned = true;
     if (content.type === 'key') return;
@@ -164,10 +178,10 @@
     if (peeked && pendingCount <= 1) closeList();
     else host.returnFocus();
   }
-  function jump(item: Item) {
+  async function jump(item: Item) {
     peekItem = undefined;
     closeList();
-    link.send({ type: 'jump', sessionId: item.sessionId });
+    if (!(await link.send({ type: 'jump', sessionId: item.sessionId }))) say('窓が見つかりません');
   }
   function closePeek() {
     peekItem = undefined;
@@ -222,10 +236,13 @@
         {:else if inbox.connection === 'incompatible'}
           <p class="banner" role="status">WSL 側の Perch と版が合いません。Perch を更新してください。</p>
         {/if}
+        {#each Object.entries(unreachable) as [name, reason] (name)}
+          <p class="banner" role="status">{name} につなげません。設定の「入れ直す」を試してください。（{reason}）</p>
+        {/each}
         {#each rows as { item, session } (item.id)}
           <div animate:flip={{ duration: 260 * speed }} out:slide|local={{ duration: 220 * speed }}>
               <Row
-                {inbox} {item} {session} color={colors[session.project]!} {now} {speed} {look}
+                {inbox} {item} {session} hint={twinHint(session, inbox.sessions)} color={colors[session.project]!} {now} {speed} {look}
                 open={openId === item.id}
                 bind:draft={() => drafts[item.id] ?? emptyDraft, (draft) => (drafts[item.id] = draft)}
                 ontoggle={() => {

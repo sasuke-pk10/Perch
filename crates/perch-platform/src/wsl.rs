@@ -63,7 +63,8 @@ impl Wsl {
             r#"set -e; {HOME}; mkdir -p "$d"; cat >"$d/perch.new"; chmod 755 "$d/perch.new"
 mv -f "$d/perch.new" "$d/perch"
 wake=$(wslpath -u "$1" 2>/dev/null || printf %s "$1")
-"$d/perch" setup "$wake"; printf %s "$2" >"$d/build""#
+said=0; "$d/perch" setup "$wake" || said=$?
+printf %s "$2" >"$d/build"; exit $said"#
         );
         let wake = self.wake_dir.to_string_lossy();
         run(shell(name, &script, &[&wake, &self.build]), Some(&program)).map(drop)
@@ -141,7 +142,7 @@ fn run(mut command: Command, input: Option<&[u8]>) -> io::Result<Output> {
     Err(io::Error::other(said.trim().to_owned()))
 }
 
-/// `wsl.exe` 自身の出力は UTF-16 で、中のコマンドの出力は UTF-8 で届く。
+/// `WSL_UTF8` を知らない古い `wsl.exe` は、自身の出力を UTF-16 で返す。
 fn decode(bytes: &[u8]) -> String {
     if bytes.len() >= 2 && bytes[1] == 0 {
         let units: Vec<u16> = bytes
@@ -162,7 +163,10 @@ fn wsl() -> Command {
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let mut command = Command::new("wsl.exe");
-    command.creation_flags(CREATE_NO_WINDOW);
+    // 指定しないと UTF-16 で届き、日本語で始まる文を見分けられない。
+    command
+        .creation_flags(CREATE_NO_WINDOW)
+        .env("WSL_UTF8", "1");
     command
 }
 

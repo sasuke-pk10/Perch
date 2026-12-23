@@ -123,6 +123,75 @@ fn 承認は今回だけの許可を選ぶ() {
 }
 
 #[test]
+fn 編集は_変わる中身を見てから許可できる() {
+    let (terminal, mut screen) = claude();
+    terminal.type_in("edit\r");
+    let item = screen.item();
+    let Some(Body::Markdown { text }) = &item.body else {
+        panic!("{:?}", item.body)
+    };
+    assert!(text.contains("古い") && text.contains("新しい"));
+    assert_eq!(
+        screen.reply(&item, decide(true, None)),
+        DeliveryOutcome::Delivered
+    );
+    terminal.wait_for("編集を許可");
+}
+
+#[test]
+fn 書き出しが同じ別のコマンドを_取り違えて許可しない() {
+    let (terminal, mut screen) = claude();
+    terminal.type_in("twin\r");
+    let shown = screen.item();
+    let hidden = screen.item();
+    terminal.wait_for("npm test");
+    assert_eq!(
+        screen.reply(&hidden, decide(true, None)),
+        DeliveryOutcome::NotWritten
+    );
+    assert_eq!(
+        screen.reply(&shown, decide(true, None)),
+        DeliveryOutcome::Delivered
+    );
+    terminal.wait_for("rm -rf build");
+    assert_eq!(
+        screen.reply(&hidden, decide(true, None)),
+        DeliveryOutcome::Delivered
+    );
+    terminal.wait_for("終わり");
+}
+
+#[test]
+fn 端末で番号を押して答えた後も_続きを指示できる() {
+    let (terminal, mut screen) = claude();
+    terminal.type_in("bash\r");
+    screen.item();
+    thread::sleep(Duration::from_millis(600));
+    terminal.type_in("1");
+    let done = screen.wait(|message| match message {
+        AgentMessage::ItemChanged { item } if item.detail == ItemDetail::Done => Some(item),
+        _ => None,
+    });
+    terminal.wait_for("今回だけ許可");
+    let text = Answer::Text {
+        text: "続けて".into(),
+    };
+    assert_eq!(screen.reply(&done, text), DeliveryOutcome::Delivered);
+}
+
+#[test]
+fn 計画は理由がなくても差し戻せる() {
+    let (terminal, mut screen) = claude();
+    terminal.type_in("plan\r");
+    let item = screen.item();
+    assert_eq!(
+        screen.reply(&item, decide(false, None)),
+        DeliveryOutcome::Delivered
+    );
+    terminal.wait_for("中断");
+}
+
+#[test]
 fn 理由を添えて差し戻せる() {
     round(
         "bash",

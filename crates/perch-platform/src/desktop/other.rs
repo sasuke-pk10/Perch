@@ -27,7 +27,7 @@ pub fn raise(_window: Window) -> bool {
     false
 }
 
-pub fn find_window(_words: &[&str]) -> Option<Window> {
+pub fn find_window(_word: &str) -> Option<Window> {
     None
 }
 

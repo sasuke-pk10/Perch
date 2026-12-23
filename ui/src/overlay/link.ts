@@ -3,10 +3,13 @@ import type { AgentMessage, UiMessage } from '../inbox/protocol';
 export interface LinkHandlers {
   message: (message: AgentMessage) => void;
   lost: () => void;
+  /** 続けてつなげない相手の名前と理由。つながると空になる。 */
+  unreachable?: (reasons: Record<string, string>) => void;
 }
 
 export interface Link {
   /** 接続すると最初に snapshot が届く。戻り値で購読をやめる。 */
   listen(handlers: LinkHandlers): () => void;
-  send(message: UiMessage): void;
+  /** 移動先の窓が見つからなかった時だけ false。 */
+  send(message: UiMessage): Promise<boolean>;
 }

@@ -18,7 +18,7 @@ use perch_platform::{
     link::{self, Link},
     wsl::{Distribution, HookChange, Wsl},
 };
-use perch_proto::{AgentMessage, UiMessage};
+use perch_proto::{AgentMessage, Session, UiMessage};
 use settings::{Settings, Store};
 use tauri::{
     AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
@@ -35,7 +35,17 @@ struct Places(Mutex<HashMap<String, Place>>);
 struct Place {
     window: Option<Window>,
     /// 窓を閉じて開き直した時に、題名から探す手がかり。
-    words: Vec<String>,
+    folder: String,
+}
+
+impl Place {
+    fn new(session: &Session, window: Option<Window>) -> Self {
+        let folder = session.cwd.rsplit('/').next().unwrap_or_default();
+        Self {
+            window,
+            folder: folder.to_owned(),
+        }
+    }
 }
 
 impl Places {
@@ -45,23 +55,25 @@ impl Places {
         };
         let mut places = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         match message {
-            AgentMessage::SessionChanged { session } if !places.contains_key(&session.id) => {
-                let folder = session.cwd.rsplit('/').next().unwrap_or_default();
-                places.insert(
-                    session.id.clone(),
-                    Place {
-                        window: desktop::front_window(),
-                        words: vec![folder.to_owned()],
-                    },
-                );
+            // つなぐ前から動いていたものなので、いま前にある窓とは関係がない。
+            AgentMessage::Snapshot { sessions, .. } => {
+                places.retain(|id, _| sessions.iter().any(|session| session.id == *id));
+                for session in sessions {
+                    places
+                        .entry(session.id.clone())
+                        .or_insert_with(|| Place::new(session, None));
+                }
+            }
+            AgentMessage::SessionChanged { session } => {
+                places
+                    .entry(session.id.clone())
+                    .or_insert_with(|| Place::new(session, desktop::front_window()));
             }
             AgentMessage::Submitted { session_id } => {
                 if let (Some(window), Some(session)) =
                     (desktop::front_window(), hub.session(session_id))
                 {
-                    let words = vec![session.project.clone()];
-                    let window = Some(window);
-                    places.insert(session_id.clone(), Place { window, words });
+                    places.insert(session_id.clone(), Place::new(session, Some(window)));
                 }
             }
             AgentMessage::SessionEnded { session_id } => drop(places.remove(session_id)),
@@ -74,16 +86,9 @@ impl Places {
         let Some(place) = places.get(session_id) else {
             return false;
         };
-        if place.window.is_some_and(desktop::raise) {
-            return true;
-        }
-        let words: Vec<&str> = place
-            .words
-            .iter()
-            .map(String::as_str)
-            .filter(|word| !word.is_empty())
-            .collect();
-        desktop::find_window(&words).is_some_and(desktop::raise)
+        place.window.is_some_and(desktop::raise)
+            || (!place.folder.is_empty()
+                && desktop::find_window(&place.folder).is_some_and(desktop::raise))
     }
 }
 
@@ -222,6 +227,10 @@ fn main() {
             let handle = app.handle().clone();
             let store = Store::open(app.path().app_config_dir()?.join("settings.json"));
             let first_time = store.is_new();
+            if first_time {
+                // 何も変えなくても、次からは設定の画面を開かない。
+                let _ = store.set(store.get());
+            }
             app.manage(store);
 
             let resources = app.path().resource_dir()?.join("resources");

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Codex 0.180.0 の承認画面（実物を採取）と質問画面（公開ソース）を写し取った代役。
-入力欄に bash / auto / ask のどれかを送ると、その場面になる。
+入力欄に bash / auto / odd / ask のどれかを送ると、その場面になる。
 FAKE_TRUST=1 の時だけ、利用者が Hook を認めた後として `-c` の Hook を動かす。"""
 
 import json
@@ -117,6 +117,12 @@ def turn(prompt):
                 return stop("ずっと許可")
         hook("PostToolUse", **tool)
         return stop("今回だけ許可")
+    if prompt == "odd":
+        # 将来の版で文言が変わった場合。
+        hook("PermissionRequest", tool_name="Bash", tool_input={"command": "ls"})
+        draw(["  Allow Codex to run this?", "", "  $ ls", "", "› 1. Allow", "  2. Deny"])
+        key()
+        return stop("進んだ")
     if prompt == "ask":
         return stop("回答: " + ask())
     return stop("受け取り: " + prompt)

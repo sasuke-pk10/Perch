@@ -48,7 +48,7 @@
   </div>
   <footer>
     {#if inbox.connection === 'lost'}<p role="status">WSL との接続が切れています。戻るまで送信できません。</p>
-    {:else if deliveryNote(delivery, session.cli)}<p role="status">{deliveryNote(delivery, session.cli)}</p>{/if}
+    {:else if deliveryNote(delivery, session.cli, item.kind)}<p role="status">{deliveryNote(delivery, session.cli, item.kind)}</p>{/if}
     {#if item.kind === 'approval'}<div class="command"><Command tool={item.tool} command={item.command} /></div>{/if}
     {#if item.replyable}<ReplyForm {item} bind:draft enabled={canReply(inbox, item)} showQuestion {onanswer} />
     {:else}<p>この項目は端末でだけ答えられます。</p>{/if}

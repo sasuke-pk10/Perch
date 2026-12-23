@@ -1,5 +1,5 @@
-import type { Delivery } from '../inbox/inbox';
-import type { Cli, Item, ItemKind } from '../inbox/protocol';
+import { needsAnswer, type Delivery } from '../inbox/inbox';
+import type { Cli, Item, ItemKind, Session } from '../inbox/protocol';
 
 export const cliName: Record<Cli, string> = {
   claude: 'Claude Code',
@@ -24,6 +24,13 @@ export function announcement(items: Item[], projectOf: (item: Item) => string): 
   return `${projectOf(first)}  ${kindLabel[first.kind]}`;
 }
 
+/** 同じ名前で動いているものがある時だけ添える、見分ける手がかり。 */
+export function twinHint(session: Session, all: Session[]): string {
+  const twins = all.filter(({ id, project }) => id !== session.id && project === session.project);
+  if (twins.length === 0) return '';
+  return twins.some(({ cwd }) => cwd === session.cwd) ? cliName[session.cli] : session.cwd;
+}
+
 export function elapsed(from: number, now: number): string {
   const minutes = Math.floor((now - from) / 60_000);
   if (minutes < 1) return 'いま';
@@ -46,13 +53,15 @@ export function plumageFor(projects: string[]): Record<string, string> {
   return colors;
 }
 
-export function deliveryNote(state: Delivery['state'] | undefined, cli: Cli): string | undefined {
+export function deliveryNote(state: Delivery['state'] | undefined, cli: Cli, kind: ItemKind): string | undefined {
   switch (state) {
     case 'unconfirmed':
       return `送りましたが、${cliName[cli]} が受け取ったか確認できていません。二重に送る前に端末を確かめてください。`;
     case 'draftInTerminal':
       return '端末に書きかけの入力があるため、送っていません。端末側を送信するか消してから、もう一度送ってください。';
     case 'notWritten':
+      if (kind === 'waiting') return '端末の画面が変わったため、送っていません。いまの画面を確かめて、もう一度送ってください。';
+      if (needsAnswer(kind)) return '端末の画面と照らし合わせられなかったため、送っていません。「ターミナルへ移動」から答えてください。';
       return `${cliName[cli]} が今は入力を受け取れないため、送っていません。1行にまとめて送り直すか、端末で入力してください。`;
   }
 }

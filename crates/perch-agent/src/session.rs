@@ -16,7 +16,7 @@ use perch_proto::{
 
 use crate::{
     dialog::Dialog,
-    menu::squeeze,
+    drive,
     signal::{self, Ask, Signal},
 };
 
@@ -28,6 +28,7 @@ const GONE_FOR: Duration = Duration::from_millis(1500);
 struct Tracked {
     item: Item,
     key: Option<String>,
+    added_at: Instant,
     /// Perch からの返答を書き込んでいる最中か。
     replying: bool,
     settled: bool,
@@ -155,7 +156,7 @@ impl Tracker {
                 state.expected.retain(|ask| ask.key != key);
                 let mut first = true;
                 state.settle(|kept| kept.key.as_ref() == Some(&key) && std::mem::take(&mut first));
-                state.resume();
+                state.stop_waiting();
             }
             Signal::Finished { message } => {
                 state.expected.clear();
@@ -193,6 +194,40 @@ impl Tracker {
         kept.item.body = Some(body);
         let item = kept.item.clone();
         state.tell(&AgentMessage::ItemChanged { item });
+    }
+
+    /// 入力待ちの項目に付けた画面の写しを、いまの画面に合わせる。
+    pub fn refresh(&self, rows: &[String]) {
+        let mut state = self.lock();
+        let mut changed = Vec::new();
+        for kept in &mut state.items {
+            if kept.item.detail == ItemDetail::Waiting
+                && !kept.settled
+                && let Some(Body::Screen { rows: shown }) = &mut kept.item.body
+                && !is_same_screen(shown, rows)
+            {
+                *shown = rows.to_vec();
+                changed.push(kept.item.clone());
+            }
+        }
+        for item in changed {
+            state.tell(&AgentMessage::ItemChanged { item });
+        }
+    }
+
+    /// 同じ時に答えを待っている、ほかの項目。
+    pub fn others(&self, item_id: &str) -> Vec<Item> {
+        let state = self.lock();
+        let others = state
+            .items
+            .iter()
+            .filter(|kept| !kept.settled && kept.item.id != item_id);
+        others.map(|kept| kept.item.clone()).collect()
+    }
+
+    /// Hook から予告があり、まだ画面で見つかっていない承認があるか。
+    pub fn expects(&self) -> bool {
+        !self.lock().expected.is_empty()
     }
 
     pub fn dismiss(&self, item_id: &str) {
@@ -262,13 +297,12 @@ impl Tracker {
 
     /// 画面を見る必要のある項目ができるまで待つ。
     pub fn wait_until_needed(&self) {
-        let idle = |state: &mut State| {
-            !state
-                .items
-                .iter()
-                .any(|kept| kept.remove_at.is_some() || (is_dialog(&kept.item) && !kept.settled))
-        };
+        let idle = |state: &mut State| !state.needs_screen();
         drop(self.shared.1.wait_while(self.lock(), idle));
+    }
+
+    pub fn is_needed(&self) -> bool {
+        self.lock().needs_screen()
     }
 
     pub fn heard(&self) -> u64 {
@@ -278,9 +312,20 @@ impl Tracker {
     /// `before` の後に何の知らせも届かなければ、まだ利用者を待っているものとして積む。
     pub fn call(&self, before: u64, summary: &str, rows: Vec<String>) {
         let mut state = self.lock();
-        if state.heard != before || state.items.iter().any(|kept| !kept.settled) {
+        if state.heard != before {
             return;
         }
+        for kept in state.items.iter().filter(|kept| !kept.settled) {
+            match &kept.item.body {
+                // 前の待ちに答えたと分からないまま次の待ちに入ったら、新しく知らせ直す。
+                Some(Body::Screen { rows: shown })
+                    if kept.item.detail == ItemDetail::Waiting
+                        && !kept.replying
+                        && !(is_same_screen(shown, &rows) && kept.fresh()) => {}
+                _ => return,
+            }
+        }
+        state.remove(|kept| !kept.settled);
         state.show();
         state.add(
             &self.id,
@@ -310,15 +355,15 @@ impl Tracker {
         let expected = state
             .expected
             .iter()
-            .position(|ask| is_same(&ask.detail, &dialog.detail))
+            .position(|ask| drive::is_same_approval(&ask.detail, &dialog.detail))
             .map(|at| state.expected.remove(at));
         // 画面では長いコマンドが省かれるので、全文は Hook のものを使う。
-        let (detail, key) = match expected {
-            Some(ask) => (ask.detail, Some(ask.key)),
-            None => (dialog.detail, None),
+        let (detail, body, key) = match expected {
+            Some(ask) => (ask.detail, ask.body, Some(ask.key)),
+            None => (dialog.detail, None, None),
         };
         state.show();
-        state.add(&self.id, detail, dialog.summary, None, key);
+        state.add(&self.id, detail, dialog.summary, body, key);
         state.set_activity(SessionActivity::Waiting);
         self.shared.1.notify_all();
     }
@@ -352,7 +397,22 @@ impl Tracker {
     }
 }
 
+impl Tracked {
+    /// 1つの待ちに、Hook と音の両方が届くことがある間か。
+    fn fresh(&self) -> bool {
+        self.added_at.elapsed() < Duration::from_secs(3)
+    }
+}
+
 impl State {
+    fn needs_screen(&self) -> bool {
+        self.items.iter().any(|kept| {
+            kept.remove_at.is_some()
+                || (!kept.settled
+                    && (is_dialog(&kept.item) || kept.item.detail == ItemDetail::Waiting))
+        })
+    }
+
     fn tell(&mut self, message: &AgentMessage) {
         self.listeners
             .retain(|listener| listener.send(message.clone()).is_ok());
@@ -396,6 +456,7 @@ impl State {
         self.items.push(Tracked {
             item,
             key,
+            added_at: Instant::now(),
             replying: false,
             settled: false,
             seen: false,
@@ -487,15 +548,15 @@ impl State {
     }
 }
 
-/// 画面のコマンドは折り返しや省略があるので、書き出しで比べる。
-fn is_same(expected: &ItemDetail, seen: &ItemDetail) -> bool {
-    match (expected, seen) {
-        (ItemDetail::Approval { command, .. }, ItemDetail::Approval { command: shown, .. }) => {
-            let start = |text: &str| squeeze(text).chars().take(24).collect::<String>();
-            start(command) == start(shown)
-        }
-        _ => false,
-    }
+/// 時計や待ちの印だけが動く画面を、変わったとみなさない。
+pub fn is_same_screen(one: &[String], other: &[String]) -> bool {
+    let still = |rows: &[String]| {
+        rows.concat()
+            .chars()
+            .filter(|c| !c.is_ascii_digit() && !('\u{2800}'..='\u{28ff}').contains(c))
+            .collect::<String>()
+    };
+    still(one) == still(other)
 }
 
 fn is_dialog(item: &Item) -> bool {
