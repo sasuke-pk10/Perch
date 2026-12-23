@@ -57,6 +57,8 @@ pub fn is_antigravity_no(label: &str) -> bool {
     label == "No, cancel"
 }
 
+const CUT_OFF: &str = "（この上は画面に収まっていません。全体は端末で確かめてください）";
+
 /// Kiro の承認と質問。
 pub fn kiro(rows: &[String]) -> Option<Dialog> {
     if let Some((lines, _)) = kiro_panel(rows) {
@@ -67,22 +69,26 @@ pub fn kiro(rows: &[String]) -> Option<Dialog> {
         if target.ends_with('…') || target.ends_with("...") {
             return None;
         }
-        // 変更の中身は、欄の上の「↓」から始まる字下げの行に出る。
+        // 変更の中身や作業フォルダーは、欄の上の「↓」から始まる字下げの行にだけ出る。
         let from = rows.iter().rposition(|row| row.starts_with('↓'));
-        let from = &rows[from.unwrap_or(0)..];
-        let change = from
+        let above = from.is_none().then(|| CUT_OFF.to_owned());
+        let change = rows[from.unwrap_or(0)..]
             .iter()
             .enumerate()
             .take_while(|(at, row)| *at == 0 || row.is_empty() || row.starts_with(' '))
-            .map(|(_, row)| row);
+            .map(|(_, row)| row)
+            .filter(|row| row.trim() != "└ waiting for your approval");
         return Some(Dialog {
             summary: target.lines().next().unwrap_or_default().to_owned(),
             detail: ItemDetail::Approval {
                 tool: if is_command { "Bash" } else { capability }.to_owned(),
                 command: target.to_owned(),
             },
-            body: (!is_command).then(|| Body::Screen {
-                rows: change.chain(lines).cloned().collect(),
+            body: Some(Body::Screen {
+                rows: above
+                    .into_iter()
+                    .chain(change.chain(lines).cloned())
+                    .collect(),
             }),
         });
     }
@@ -317,6 +323,27 @@ mod tests {
             })
             .collect();
         assert_eq!(kiro(&rows).unwrap().summary, "ls");
+    }
+
+    #[test]
+    fn kiro_の欄の外にしか出ない指定と_見えていない部分があることを伝える() {
+        let body = |from: &str, to: &str| {
+            let rows: Vec<String> = kiro_screen(" shell → ls")
+                .iter()
+                .map(|row| row.replace(from, to))
+                .collect();
+            format!("{:?}", kiro(&rows).unwrap().body)
+        };
+        let shown = body("    added 1 line in memo.txt", "      cwd=/srv/prod");
+        assert!(shown.contains("cwd=/srv/prod") && !shown.contains(CUT_OFF));
+        assert!(body("↓ Write /work/memo.txt", "    43+  line 43").contains(CUT_OFF));
+    }
+
+    #[test]
+    fn kiro_のコマンドの候補は_尋ねている欄とみなさない() {
+        let rows = "────────\nDefault · qwen3\n\n› /\n/agent    List\n(+49 more)\n────────\n esc to cancel · ↑↓ to navigate · ↵ to select";
+        let rows: Vec<String> = rows.lines().map(str::to_owned).collect();
+        assert!(!crate::menu::is_asking(&rows));
     }
 
     #[test]

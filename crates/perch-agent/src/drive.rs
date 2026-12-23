@@ -409,8 +409,19 @@ impl Hand<'_> {
                 self.move_to(own, at)?;
                 self.paste(text, false)?;
                 self.wait_for(|seen| is_typed(seen, text))?;
+                // 番号で始まる文章は選択肢と読めてしまうので、印のある行に書けたことを見る。
+                let start: String = squeeze(text).chars().take(8).collect();
                 self.enter_while(|seen| {
-                    Menu::read(&seen.rows).and_then(|menu| at(&seen.rows, &menu)) == Some(own)
+                    kiro_asks(&seen.rows)
+                        && squeeze(&seen.rows.concat()).contains(&squeeze(&question.text))
+                        && seen.rows.iter().any(|row| {
+                            let row = squeeze(row);
+                            row.strip_prefix('❯').is_some_and(|row| {
+                                row.starts_with("[Pastedtext")
+                                    || !row.is_empty()
+                                        && (row.starts_with(&start) || start.starts_with(row))
+                            })
+                        })
                 })
             }
             (None, [index]) if (*index as usize) < own => {
@@ -507,7 +518,12 @@ impl Hand<'_> {
         let already = times_typed(&seen, text);
         let typed = self.wait_for(|seen| times_typed(seen, text) > already);
         // 文字の入らない画面で Enter だけが効くと、選ばれている許可を認めてしまう。
-        let is_free = |seen: &Snapshot| !is_asking(&seen.rows);
+        let is_free = |seen: &Snapshot| {
+            !is_asking(&seen.rows)
+                || !kiro_asks(&seen.rows)
+                    && times_typed(seen, text) > already
+                    && is_own_list(&seen.rows, text)
+        };
         if known {
             return self.enter_while(is_free);
         }
@@ -805,6 +821,17 @@ fn covers(item: &Item, other: &Item) -> bool {
 
 fn is_typed(seen: &Snapshot, text: &str) -> bool {
     times_typed(seen, text) > 0
+}
+
+/// 選択肢に見えるものが、自分で書いた番号つきの文章そのものか。
+fn is_own_list(rows: &[String], text: &str) -> bool {
+    let lines: Vec<String> = text.lines().map(squeeze).collect();
+    Menu::read(rows).is_some_and(|menu| {
+        menu.choices.iter().all(|choice| {
+            let label = squeeze(&choice.label);
+            !label.is_empty() && lines.iter().any(|line| line.contains(&label))
+        })
+    })
 }
 
 /// 書いた文の終わりが、画面にいくつ見えるか。

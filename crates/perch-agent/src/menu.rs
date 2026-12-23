@@ -101,7 +101,9 @@ pub fn kiro_box<'a>(rows: &'a [String], footer: &str) -> Option<&'a [String]> {
         return None;
     }
     let start = rows[..end].iter().rposition(|row| row.starts_with('─'))?;
-    Some(&rows[start + 1..end])
+    let rows = &rows[start + 1..end];
+    // 「/」で出る候補の一覧も同じ案内を持つが、入力欄と候補は行頭から始まる。
+    rows.iter().all(is_inside).then_some(rows)
 }
 
 /// Kiro が答えを待っているか。中身を読めない形でも分かる。

@@ -279,7 +279,12 @@ fn 画面が期待と違えば書き込まない() {
     terminal.type_in("書きかけ");
     terminal.wait_for("❯ 書きかけ");
     assert_eq!(
-        screen.reply(&done, Answer::Text { text: "次".into() }),
+        screen.reply(
+            &done,
+            Answer::Text {
+                text: "1. 次\n2. その次".into()
+            }
+        ),
         DeliveryOutcome::DraftInTerminal
     );
 }
@@ -340,4 +345,16 @@ fn セッションがなくなるか画面側が閉じたら_bridge_は終わる
     let mut screen = Screen::open(&empty);
     assert_eq!(screen.snapshot(), (0, vec![]));
     assert!(screen.exit());
+}
+
+#[test]
+fn 番号で始まる指示を_選択肢と取り違えずに送る() {
+    let (terminal, mut screen) = claude();
+    terminal.type_in("こんにちは\r");
+    let done = screen.item();
+    let text = "1. これ\n2. あれ".to_owned();
+    assert_eq!(
+        screen.reply(&done, Answer::Text { text }),
+        DeliveryOutcome::Delivered
+    );
 }

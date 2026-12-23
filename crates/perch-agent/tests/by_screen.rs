@@ -321,6 +321,7 @@ fn kiro_の承認と質問に_番号キーを使わずに答えられる() {
         for (indexes, text, answer) in [
             (vec![1], None, "緑"),
             (vec![], Some("むらさき"), "むらさき"),
+            (vec![], Some("1. むらさき"), "1. むらさき"),
         ] {
             terminal.type_in("ask\r");
             let item = next_open(&screen);
@@ -347,6 +348,15 @@ fn kiro_の承認と質問に_番号キーを使わずに答えられる() {
         let item = next_open(&screen);
         screen.send(&item, decide(false, Some("先に試して")));
         terminal.wait_for("終わりました: 先に試して");
+        if registered {
+            let done = screen.item();
+            assert_eq!(done.detail, ItemDetail::Done);
+            let text = "1. これ\n2. あれ".to_owned();
+            assert_eq!(
+                screen.reply(&done, Answer::Text { text }),
+                DeliveryOutcome::Delivered
+            );
+        }
         home.hooks("remove");
         assert!(!home.dir.join(".kiro/hooks/perch.json").exists());
     }
