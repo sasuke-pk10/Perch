@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Kiro CLI 3.14.0 の Hook と画面を、実物から写し取った代役。音は鳴らさない。
-入力欄に permit / write / ask / trusted / queue / gap / edits を送ると、その場面になる。"""
+入力欄に permit / write / ask / trusted / queue / gap / edits / helper を送ると、その場面になる。"""
 
 import json
 import os
@@ -127,6 +127,19 @@ try:
             for text in ("古い差分", "新しい差分"):
                 answers.append(approve("Write File", "fs_write → memo.txt", ["↓ Write /work/memo.txt", f"     1+  {text}"]))
             said = "と".join(answers)
+        elif prompt == "helper":
+            # 実物の並び。手伝いは別のセッションとして届き、メインは一度手を止めて待つ。
+            hook("Stop", running_jobs=[{"job_id": "sess_helper", "kind": "subagent"}])
+            tool = {"session_id": "sess_helper", "tool_name": "execute_bash", "tool_input": {"command": "python3 -c 1", "description": "計算する"}}
+            hook("PermissionRequest", **tool, permission={"capability": "shell", "resource": "python3 -c 1", "command": "python3 -c 1"})
+            show("• 了解", "─" * 60, " ⚠ 1 tool approval pending", "", " ❯ (a) Approve all pending", "   (f) Approve all pending and auto-approve future subagent requests", "   (c) Configure individually (agent monitor)", "   (x) Exit (cancel subagents)")
+            while key() != "\r":
+                pass
+            show("• 了解", "─" * 60, "›  ask a question or describe a task ↵")
+            hook("PostToolUse", **tool)
+            hook("SubagentStop", session_id="sess_helper", last_assistant_message="42")
+            time.sleep(0.5)
+            hook("UserPromptSubmit", prompt="[JOB NOTIFICATION]")
         elif prompt == "ask":
             tool = {"tool_name": "user_input", "tool_input": {"question": "**どちらの色にしますか？**", "options": [{"title": "青", "description": "海の色", "recommended": True}, {"title": "緑", "description": "森の色"}]}}
             hook("PreToolUse", **tool)

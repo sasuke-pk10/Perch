@@ -99,14 +99,18 @@ pub fn reads_screen(cli: Cli) -> bool {
 pub fn read_dialog(cli: Cli, rows: &[String]) -> Option<Dialog> {
     match cli {
         Cli::Codex => dialog::codex(rows),
-        Cli::Antigravity => dialog::antigravity(rows),
-        Cli::Kiro => dialog::kiro(rows),
+        Cli::Antigravity => dialog::antigravity(rows).or_else(|| dialog::helper(cli, rows)),
+        Cli::Kiro => dialog::kiro(rows).or_else(|| dialog::helper(cli, rows)),
         Cli::Claude => None,
     }
 }
 
 /// この項目の選択肢が、いま画面に出ているか。
 pub fn is_shown(cli: Cli, item: &Item, rows: &[String]) -> bool {
+    if !item.replyable {
+        return dialog::helper(cli, rows)
+            .is_some_and(|dialog| cli == Cli::Kiro || dialog.detail == item.detail);
+    }
     let Some(menu) = Menu::read(rows) else {
         return false;
     };

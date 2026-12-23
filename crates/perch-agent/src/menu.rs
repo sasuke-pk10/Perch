@@ -108,9 +108,22 @@ pub fn kiro_box<'a>(rows: &'a [String], footer: &str) -> Option<&'a [String]> {
 
 /// Kiro が答えを待っているか。中身を読めない形でも分かる。
 pub fn kiro_asks(rows: &[String]) -> bool {
-    ["↵ to select", "↵ to submit"]
+    kiro_pending(rows).is_some()
+        || ["↵ to select", "↵ to submit"]
+            .iter()
+            .any(|footer| kiro_box(rows, footer).is_some())
+}
+
+/// 手伝いのエージェントの承認待ち。Enter だけで、保留中のものがすべて許可される。
+pub fn kiro_pending(rows: &[String]) -> Option<&[String]> {
+    let first = rows
         .iter()
-        .any(|footer| kiro_box(rows, footer).is_some())
+        .rposition(|row| unmarked(row).starts_with("(a) Approve all pending"))?;
+    let head = rows[..first].iter().rposition(|row| {
+        row.trim_start().starts_with('⚠') && row.contains("approval") && row.contains("pending")
+    })?;
+    let is_open = rows[first..].iter().all(|row| !row.starts_with('›'));
+    is_open.then_some(&rows[head..])
 }
 
 /// この画面に文章や Enter を送ると、何かを選んでしまうか。

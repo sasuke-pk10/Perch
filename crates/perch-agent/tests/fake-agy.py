@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import termios
+import time
 import tty
 
 path = os.path.expanduser("~/.gemini/config/hooks.json")
@@ -152,6 +153,37 @@ try:
                     if pressed == b"\r":
                         break
                     at = 1 if pressed in (b"\x1b[B", b"\x1bOB") else at
+        elif prompt in ("helper", "slow", "server"):
+            # 実物の並び。手を止めて裏のものを待つ時にも音を鳴らす。
+            child = {"conversationId": "child"}
+            if prompt != "server":
+                hook("SessionStart", **child)
+            hook("Stop", terminationReason="NO_TOOL_CALL", fullyIdle=False)
+            row = "  ● Agent(self: Command Runner) · Gemini Neon  Processing... · 1s"
+            show("  開始しました", "─" * 40, "> Auto mode", "─" * 40, row if prompt != "server" else "  ● [22:50:58] sleep 60 running")
+            sys.stdout.write("\x07")
+            sys.stdout.flush()
+            if prompt == "server":
+                continue
+            time.sleep(1.5)
+            show(" ┃ self: Command Runner needs approval for Bash", " ┃ " + "─" * 30, " ┃", " ┃ rm -rf ./nothing-here", " ┃", " ┃ ctrl+k approve · alt+j manage", "─" * 40, "> Auto mode", "─" * 40, "  ● Agent(self: Command Runner) · Gemini Neon  Blocked")
+            sys.stdout.write("\x07")
+            sys.stdout.flush()
+            while key()[1] != "\x0b":
+                pass
+            show("  開始しました", "─" * 40, "> Auto mode", "─" * 40, row)
+            time.sleep(0.5)
+            hook("PreInvocation", invocationNum=0)
+            if prompt == "slow":
+                # メインが最後の返事をした後に、手伝いが片付くことがある。
+                hook("Stop", terminationReason="NO_TOOL_CALL", fullyIdle=False)
+                show("  了解", "─" * 40, "> Auto mode", "─" * 40, row)
+                sys.stdout.write("\x07")
+                sys.stdout.flush()
+                time.sleep(1)
+                hook("Stop", terminationReason="NO_TOOL_CALL", fullyIdle=True, **child)
+                continue
+            hook("Stop", terminationReason="NO_TOOL_CALL", fullyIdle=True, **child)
         elif prompt == "title":
             sys.stdout.write("\x1b]0;busy\x07")
         show("終わりました: " + prompt, "", "> Auto mode")

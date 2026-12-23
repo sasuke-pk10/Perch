@@ -1,8 +1,8 @@
 //! Hook で中身が渡らない CLI のために、画面に出ているダイアログを読む。
 
-use perch_proto::{Body, ItemDetail, Question, QuestionOption};
+use perch_proto::{Body, Cli, ItemDetail, Question, QuestionOption};
 
-use crate::menu::{Menu, kiro_box, kiro_panel, region};
+use crate::menu::{Menu, is_asking, kiro_box, kiro_panel, kiro_pending, region};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Dialog {
@@ -10,6 +10,8 @@ pub struct Dialog {
     pub summary: String,
     /// 見出しだけでは何を許すのか分からない時の、画面の写し。
     pub body: Option<Body>,
+    /// 手伝いのエージェント専用の表示。Perch からは答えられない。
+    pub by_helper: bool,
 }
 
 /// Codex の承認と質問。見覚えのない形なら None。
@@ -46,6 +48,7 @@ pub fn antigravity(rows: &[String]) -> Option<Dialog> {
             command,
         },
         body: None,
+        by_helper: false,
     })
 }
 
@@ -58,6 +61,62 @@ pub fn is_antigravity_no(label: &str) -> bool {
 }
 
 const CUT_OFF: &str = "（この上は画面に収まっていません。全体は端末で確かめてください）";
+
+/// 手伝いのエージェントが承認を求めている表示。メインの承認とは形も答え方も違う。
+pub fn helper(cli: Cli, rows: &[String]) -> Option<Dialog> {
+    let (tool, command, rows) = match cli {
+        Cli::Kiro => {
+            let rows = kiro_pending(rows)?;
+            let count = rows[0].trim().trim_start_matches('⚠').trim();
+            (
+                "サブエージェント".to_owned(),
+                count.to_owned(),
+                rows.to_vec(),
+            )
+        }
+        Cli::Antigravity => {
+            let bare = |row: &String| {
+                row.trim_start()
+                    .strip_prefix('┃')
+                    .map(|row| row.trim().to_owned())
+            };
+            let end = rows
+                .iter()
+                .rposition(|row| bare(row).is_some_and(|row| row.starts_with("ctrl+k approve")))?;
+            let start = rows[..end]
+                .iter()
+                .rposition(|row| bare(row).is_none())
+                .map_or(0, |at| at + 1);
+            let lines: Vec<String> = rows[start..end].iter().filter_map(bare).collect();
+            let (_, tool) = lines.first()?.rsplit_once(" needs approval for ")?;
+            let about: Vec<&str> = lines[1..]
+                .iter()
+                .map(String::as_str)
+                .filter(|row| !row.starts_with('─'))
+                .collect();
+            (
+                tool.to_owned(),
+                about.join("\n").trim().to_owned(),
+                rows[start..=end].to_vec(),
+            )
+        }
+        Cli::Claude | Cli::Codex => return None,
+    };
+    Some(Dialog {
+        summary: command.lines().next().unwrap_or(&tool).to_owned(),
+        detail: ItemDetail::Approval { tool, command },
+        body: Some(Body::Screen { rows }),
+        by_helper: true,
+    })
+}
+
+/// メインが、手伝いのエージェントを待っているだけの画面か。Antigravity はこの時にも音を鳴らす。
+pub fn is_awaiting_helper(rows: &[String]) -> bool {
+    !is_asking(rows)
+        && rows
+            .iter()
+            .any(|row| row.trim_start().starts_with("● Agent("))
+}
 
 /// Kiro の承認と質問。
 pub fn kiro(rows: &[String]) -> Option<Dialog> {
@@ -90,6 +149,7 @@ pub fn kiro(rows: &[String]) -> Option<Dialog> {
                     .chain(change.chain(lines).cloned())
                     .collect(),
             }),
+            by_helper: false,
         });
     }
     let (title, rows) = kiro_box(rows, "↵ to submit")?.split_first()?;
@@ -141,6 +201,7 @@ pub fn kiro(rows: &[String]) -> Option<Dialog> {
             }],
         },
         body: None,
+        by_helper: false,
     })
 }
 
@@ -221,6 +282,7 @@ fn question(menu: &Menu, above: &[&str]) -> Option<Dialog> {
     Some(Dialog {
         summary: text.clone(),
         body: None,
+        by_helper: false,
         detail: ItemDetail::Question {
             questions: vec![Question {
                 header: String::new(),
@@ -247,6 +309,7 @@ fn approval(menu: &Menu, above: &[&str]) -> Option<Dialog> {
     };
     Some(Dialog {
         body: None,
+        by_helper: false,
         summary: reason.unwrap_or(above[head]).to_owned(),
         detail: ItemDetail::Approval {
             tool: tool.to_owned(),
@@ -344,6 +407,28 @@ mod tests {
         let rows = "────────\nDefault · qwen3\n\n› /\n/agent    List\n(+49 more)\n────────\n esc to cancel · ↑↓ to navigate · ↵ to select";
         let rows: Vec<String> = rows.lines().map(str::to_owned).collect();
         assert!(!crate::menu::is_asking(&rows));
+    }
+
+    #[test]
+    fn 手伝いの承認待ちを_実物の画面から読む() {
+        let rows = |screen: &str| screen.lines().map(str::to_owned).collect::<Vec<_>>();
+        let agy = helper(Cli::Antigravity, &rows("● Spawned 1 subagent\n\n ┃ self: Command Runner needs approval for Bash\n ┃ ──────\n ┃\n ┃ rm -rf ./nothing-here\n ┃\n ┃ ctrl+k approve · alt+j manage\n──────\n> Auto mode\n──────\n  ● Agent(self: Command Runner) · Gemini Neon  Blocked")).unwrap();
+        assert_eq!(
+            agy.detail,
+            ItemDetail::Approval {
+                tool: "Bash".into(),
+                command: "rm -rf ./nothing-here".into()
+            }
+        );
+        let kiro = rows(
+            "──────\n ⚠ 1 tool approval pending\n\n ❯ (a) Approve all pending\n   (f) Approve all pending and auto-approve future subagent requests\n   (x) Exit (cancel subagents)",
+        );
+        assert_eq!(
+            helper(Cli::Kiro, &kiro).unwrap().summary,
+            "1 tool approval pending"
+        );
+        // Enter で許可されるので、文章は送らない。
+        assert!(is_asking(&kiro));
     }
 
     #[test]

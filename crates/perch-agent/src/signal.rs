@@ -27,6 +27,14 @@ pub enum Signal {
         message: String,
     },
     Interrupted,
+    /// Antigravity のメインが手を止めたが、裏で何かが動いている。
+    Paused,
+    HelperStarted {
+        id: String,
+    },
+    HelperStopped {
+        id: String,
+    },
     /// 利用者を待っているが、答え方は画面を見ないと分からない。
     Waits {
         summary: String,
@@ -37,6 +45,8 @@ pub enum Signal {
 
 #[derive(Debug, PartialEq)]
 pub struct Ask {
+    /// 手伝いのエージェント（サブエージェント）が求めたもの。
+    pub by_helper: bool,
     /// 同じツール呼び出しの `ToolRan` と結び付ける。
     pub key: String,
     pub detail: ItemDetail,
@@ -86,21 +96,25 @@ const CLAUDE_EVENTS: [&str; 8] = [
 ];
 
 fn claude(event: &Value) -> Option<Signal> {
-    Some(match text(event, "hook_event_name").as_str() {
+    let name = text(event, "hook_event_name");
+    // 手伝いのエージェントの動きのうち、知らせるのは答えないと進めない承認だけ。
+    let is_helper = !text(event, "agent_id").is_empty();
+    if is_helper
+        && !matches!(
+            name.as_str(),
+            "PermissionRequest" | "PostToolUse" | "PostToolUseFailure"
+        )
+    {
+        return None;
+    }
+    Some(match name.as_str() {
         // 会話を縮めた時にも届くが、作業は続いている。
         "SessionStart" if event["source"] == "compact" => return None,
         "SessionStart" => Signal::Started,
         "UserPromptSubmit" => Signal::Prompted,
         "PermissionRequest" => Signal::Asked(ask(event)),
         "PostToolUse" | "PostToolUseFailure" => Signal::ToolRan { key: key(event) },
-        // 裏の作業が残っている間は、終わりではない。
-        "Stop"
-            if event["background_tasks"]
-                .as_array()
-                .is_some_and(|tasks| !tasks.is_empty()) =>
-        {
-            return None;
-        }
+        "Stop" if awaits_helper(&event["background_tasks"], "type") => return None,
         "Stop" => Signal::Finished {
             message: text(event, "last_assistant_message"),
         },
@@ -115,8 +129,13 @@ fn claude(event: &Value) -> Option<Signal> {
 fn antigravity(event: &Value) -> Option<Signal> {
     // 手伝いの会話の動きは、利用者への知らせにしない。
     let root = text(event, "rootConversationId");
-    if !root.is_empty() && root != text(event, "conversationId") {
-        return None;
+    let id = text(event, "conversationId");
+    if !root.is_empty() && root != id {
+        return match text(event, "hookEventName").as_str() {
+            "SessionStart" => Some(Signal::HelperStarted { id }),
+            "Stop" if event["fullyIdle"] != false => Some(Signal::HelperStopped { id }),
+            _ => None,
+        };
     }
     Some(match text(event, "hookEventName").as_str() {
         "SessionStart" => Signal::Started,
@@ -129,6 +148,7 @@ fn antigravity(event: &Value) -> Option<Signal> {
                 });
             }
             Signal::Asked(Ask {
+                by_helper: false,
                 key: text(call, "id"),
                 summary: questions[0].text.clone(),
                 detail: ItemDetail::Question { questions },
@@ -141,12 +161,13 @@ fn antigravity(event: &Value) -> Option<Signal> {
         },
         "PreInvocation" if event["invocationNum"] == 0 => Signal::Prompted,
         "PreInvocation" => Signal::Resumed,
-        "Stop" if event["fullyIdle"] == false => return None,
         "Stop" => match text(event, "terminationReason").as_str() {
             "ERROR" => Signal::Failed {
                 message: text(event, "error"),
             },
             "USER_CANCELED" => Signal::Interrupted,
+            // 手伝いを待っているのか、コマンドが裏に残っているだけなのかは、これだけでは分からない。
+            _ if event["fullyIdle"] == false => Signal::Paused,
             // 本文は渡されず、会話記録は読まない方針なので、画面の写しで補う。
             _ => Signal::Finished {
                 message: String::new(),
@@ -163,15 +184,24 @@ fn kiro(event: &Value) -> Option<Signal> {
         "PostToolUse" => Signal::ToolRan { key: key(event) },
         // 最初の指示より後に届くので、始まりとみなすと作業中の表示が消える。
         "SessionStart" => Signal::Resumed,
-        "Stop"
-            if event["running_jobs"]
-                .as_array()
-                .is_some_and(|jobs| !jobs.is_empty()) =>
-        {
-            return None;
-        }
+        "Stop" if awaits_helper(&event["running_jobs"], "kind") => return None,
         "UserPromptSubmit" | "Stop" => return claude(event),
         _ => return None,
+    })
+}
+
+/// 手伝いの結果を受けて、この後メインが自分で続けるか。
+/// 開発サーバーのように、裏で動き続けるだけのコマンドは待たない。
+fn awaits_helper(tasks: &Value, kind: &str) -> bool {
+    tasks.as_array().is_some_and(|tasks| {
+        tasks.iter().any(|task| {
+            matches!(
+                task[kind].as_str(),
+                Some("subagent" | "teammate" | "workflow")
+            ) && task["status"]
+                .as_str()
+                .is_none_or(|status| status == "running")
+        })
     })
 }
 
@@ -254,6 +284,7 @@ fn ask(event: &Value) -> Ask {
         }
     };
     Ask {
+        by_helper: !text(event, "agent_id").is_empty(),
         key: key(event),
         transcript: matches!(detail, ItemDetail::Question { .. })
             .then(|| text(event, "transcript_path"))
@@ -508,8 +539,12 @@ mod tests {
                 message: String::new()
             })
         );
-        assert_eq!(stop(json!({ "rootConversationId": "b" })), None);
-        assert_eq!(stop(json!({ "fullyIdle": false })), None);
+        // 手伝いの完了は知らせず、メインが待つ相手がいなくなったことだけを覚える。
+        assert_eq!(
+            stop(json!({ "rootConversationId": "b" })),
+            Some(Signal::HelperStopped { id: "a".into() })
+        );
+        assert_eq!(stop(json!({ "fullyIdle": false })), Some(Signal::Paused));
         assert_eq!(
             stop(json!({ "terminationReason": "USER_CANCELED" })),
             Some(Signal::Interrupted)
@@ -523,14 +558,44 @@ mod tests {
     }
 
     #[test]
-    fn 裏の作業が残る_stop_は完了にしない() {
-        let stop = |tasks: Value| json!({ "hook_event_name": "Stop", "last_assistant_message": "済", "background_tasks": tasks });
-        assert_eq!(read(Cli::Claude, &stop(json!([{ "id": "1" }]))), None);
+    fn 手伝いを待つ_stop_は知らせず_裏のコマンドだけなら完了にする() {
+        // どちらも Claude Code 2.1.357 と Kiro 3.14.0 の実物の値。
+        let stop = |field: &str, tasks: Value| json!({ "hook_event_name": "Stop", "last_assistant_message": "済", field: tasks });
+        let helper = json!([{ "id": "a4ae", "type": "subagent", "status": "running" }]);
+        let server =
+            json!([{ "id": "bvqx", "type": "shell", "status": "running", "command": "sleep 45" }]);
+        let done = Some(Signal::Finished {
+            message: "済".into(),
+        });
+        assert_eq!(read(Cli::Claude, &stop("background_tasks", helper)), None);
+        assert_eq!(read(Cli::Claude, &stop("background_tasks", server)), done);
         assert_eq!(
-            read(Cli::Claude, &stop(json!([]))),
-            Some(Signal::Finished {
-                message: "済".into()
-            })
+            read(Cli::Claude, &stop("background_tasks", json!([]))),
+            done
         );
+        let job = json!([{ "job_id": "sess_8cac", "kind": "subagent" }]);
+        assert_eq!(read(Cli::Kiro, &stop("running_jobs", job)), None);
+        assert_eq!(read(Cli::Kiro, &stop("running_jobs", json!([]))), done);
+    }
+
+    #[test]
+    fn 手伝いの完了は知らせず_承認には印を付ける() {
+        for cli in [Cli::Claude, Cli::Codex] {
+            for name in [
+                "SubagentStart",
+                "SubagentStop",
+                "Stop",
+                "SessionStart",
+                "UserPromptSubmit",
+            ] {
+                let event = json!({ "hook_event_name": name, "agent_id": "a4ae", "last_assistant_message": "42" });
+                assert_eq!(read(cli, &event), None, "{cli:?} {name}");
+            }
+            let event = json!({ "hook_event_name": "PermissionRequest", "agent_id": "a4ae", "tool_name": "Bash", "tool_input": { "command": "ls" } });
+            let (Some(Signal::Asked(ask)) | Some(Signal::MayAsk(ask))) = read(cli, &event) else {
+                panic!("{cli:?}");
+            };
+            assert!(ask.by_helper);
+        }
     }
 }

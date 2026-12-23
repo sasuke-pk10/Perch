@@ -419,3 +419,48 @@ fn kiro_の同じファイルへの次の編集を_前の差分を見せたま�
     assert_eq!(screen.reply(&new, yes()), DeliveryOutcome::Delivered);
     terminal.wait_for("終わりました: 今回だけ許可と今回だけ許可");
 }
+
+/// 最初の知らせから「完了」までに届いた、項目の要約と答えられるか。
+fn told_until_done(screen: &Screen, terminal: &Terminal, approve: &str) -> Vec<(String, bool)> {
+    let mut told = Vec::new();
+    loop {
+        let item = screen.wait(|message| match message {
+            AgentMessage::ItemChanged { item } if item.resolved_in_terminal.is_none() => Some(item),
+            _ => None,
+        });
+        // 完了には、後から画面の写しが付く。
+        if item.detail == ItemDetail::Done {
+            return told;
+        }
+        told.push((item.summary, item.replyable));
+        terminal.type_in(approve);
+    }
+}
+
+#[test]
+fn 手伝いの完了は知らせず_承認とメインの完了だけを知らせる() {
+    for (cli, scene, approve, asked) in [
+        ("kiro", "helper", "\r", "計算する"),
+        ("antigravity", "helper", "\x0b", "rm -rf ./nothing-here"),
+        ("antigravity", "slow", "\x0b", "rm -rf ./nothing-here"),
+    ] {
+        let home = Home::new(cli, scene);
+        home.hooks("add");
+        let (terminal, screen) = home.start();
+        terminal.type_in(&format!("{scene}\r"));
+        assert_eq!(
+            told_until_done(&screen, &terminal, approve),
+            [(format!("サブエージェント：{asked}"), false)],
+            "{cli} {scene}"
+        );
+    }
+}
+
+#[test]
+fn antigravity_の裏にコマンドが残っていても_メインの完了を知らせる() {
+    let home = Home::new("antigravity", "server");
+    home.hooks("add");
+    let (terminal, screen) = home.start();
+    terminal.type_in("server\r");
+    assert_eq!(screen.item().detail, ItemDetail::Done);
+}

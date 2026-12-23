@@ -23,6 +23,7 @@ use perch_proto::{Answer, Cli, DeliveryOutcome, Item, ItemDetail, TerminalKey, U
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    dialog,
     drive::{self, Console},
     inject::{self, Step},
     menu::{is_asking, kiro_asks},
@@ -323,7 +324,9 @@ impl Service {
             let before = self.tracker.heard();
             thread::sleep(REASON_WITHIN);
             while rings.try_recv().is_ok() {}
-            if let Some(seen) = self.screen.snapshot() {
+            if let Some(seen) = self.screen.snapshot()
+                && !dialog::is_awaiting_helper(&seen.rows)
+            {
                 self.tracker.call(before, "", seen.rows);
             }
         }

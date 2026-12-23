@@ -1,6 +1,7 @@
 //! このセッションの未処理の正本。つながった相手には、最初に全体、以後は変化を配る。
 
 use std::{
+    collections::HashSet,
     path::Path,
     sync::{
         Arc, Condvar, Mutex, MutexGuard, PoisonError,
@@ -51,6 +52,10 @@ struct State {
     left: Vec<Ask>,
     /// 描きかけを読まないよう、続けて2度同じものを見てから積む。
     glimpsed: Option<Dialog>,
+    /// 動いている手伝いのエージェント。
+    helpers: HashSet<String>,
+    /// メインは答え終え、手伝いが終わるのを待っている。
+    paused: bool,
     prompts: u64,
     created: u64,
     /// 届いた知らせの数。
@@ -89,6 +94,8 @@ impl Tracker {
                     expected: Vec::new(),
                     left: Vec::new(),
                     glimpsed: None,
+                    helpers: HashSet::new(),
+                    paused: false,
                     prompts: 0,
                     created: 0,
                     heard: 0,
@@ -131,10 +138,33 @@ impl Tracker {
     pub fn apply(&self, signal: Signal) -> Option<String> {
         let mut state = self.lock();
         state.show();
+        // 手伝いの動きは、メインの知らせとして数えない。
+        let signal = match signal {
+            Signal::HelperStarted { id } => {
+                state.helpers.insert(id);
+                return None;
+            }
+            Signal::HelperStopped { id } => {
+                state.helpers.remove(&id);
+                // 最後の返事の後に手伝いが片付くと、メインの完了はもう届かない。
+                if !state.paused || !state.helpers.is_empty() {
+                    return None;
+                }
+                Signal::Finished {
+                    message: String::new(),
+                }
+            }
+            Signal::Paused if state.helpers.is_empty() => Signal::Finished {
+                message: String::new(),
+            },
+            signal => signal,
+        };
+        state.paused = signal == Signal::Paused;
         let mut added = None;
         state.heard += 1;
         match signal {
             Signal::Started => {
+                state.helpers.clear();
                 state.expected.clear();
                 state.left.clear();
                 state.settle(|_| true);
@@ -153,8 +183,10 @@ impl Tracker {
                     detail,
                     summary,
                     body,
+                    by_helper,
                     ..
                 } = ask;
+                let summary = named(by_helper, summary);
                 added = Some(state.add(&self.id, detail, summary, body, Some(key)));
                 state.set_activity(SessionActivity::Waiting);
             }
@@ -192,6 +224,7 @@ impl Tracker {
             // 積むのは、画面を写し取った `call` に任せる。
             Signal::Waits { .. } => {}
             Signal::Resumed => state.stop_waiting(),
+            Signal::Paused | Signal::HelperStarted { .. } | Signal::HelperStopped { .. } => {}
             Signal::Interrupted => {
                 state.settle(|kept| is_dialog(&kept.item));
                 state.set_activity(SessionActivity::Idle);
@@ -375,7 +408,12 @@ impl Tracker {
             return;
         };
         let same: Vec<usize> = (0..state.expected.len())
-            .filter(|at| drive::is_same_approval(cli, &state.expected[*at].detail, &dialog.detail))
+            .filter(|at| {
+                let ask = &state.expected[*at];
+                // Kiro は、手伝いが何を求めているのかを画面に出さない。
+                dialog.by_helper && cli == Cli::Kiro
+                    || drive::is_same_approval(cli, &ask.detail, &dialog.detail)
+            })
             .collect();
         // 同じ対象の予告が重なると、どちらの中身か分からないので、画面の写しを見せる。
         let is_unclear = dialog.body.is_some() && same.len() > 1;
@@ -385,10 +423,12 @@ impl Tracker {
             .map(|at| state.expected.remove(*at));
         // 画面では長いコマンドが省かれるので、全文は Hook のものを使う。
         let mut summary = dialog.summary;
+        let mut by_helper = dialog.by_helper;
         let (detail, body, key) = match expected {
             Some(ask) => {
                 // 画面の幅で折り返された見出しは、途中で切れている。
-                if ask.summary.starts_with(&summary) {
+                by_helper |= ask.by_helper;
+                if ask.summary.starts_with(&summary) || dialog.by_helper {
                     summary = ask.summary;
                 }
                 (ask.detail, ask.body, Some(ask.key))
@@ -396,7 +436,15 @@ impl Tracker {
             None => (dialog.detail, dialog.body, None),
         };
         state.show();
-        state.add(&self.id, detail, summary, body, key);
+        // 手伝いの承認は、メインの画面の番号や Enter では答えられない。
+        let item = state.item(&self.id, detail, named(by_helper, summary), body);
+        state.keep(
+            Item {
+                replyable: !dialog.by_helper,
+                ..item
+            },
+            key,
+        );
         state.set_activity(SessionActivity::Waiting);
         self.shared.1.notify_all();
     }
@@ -471,8 +519,19 @@ impl State {
         body: Option<Body>,
         key: Option<String>,
     ) -> String {
+        let item = self.item(session_id, detail, summary, body);
+        self.keep(item, key)
+    }
+
+    fn item(
+        &mut self,
+        session_id: &str,
+        detail: ItemDetail,
+        summary: String,
+        body: Option<Body>,
+    ) -> Item {
         self.created += 1;
-        let item = Item {
+        Item {
             id: format!("{session_id}-{}", self.created),
             session_id: session_id.to_owned(),
             created_at: SystemTime::now()
@@ -483,7 +542,10 @@ impl State {
             replyable: true,
             resolved_in_terminal: None,
             detail,
-        };
+        }
+    }
+
+    fn keep(&mut self, item: Item, key: Option<String>) -> String {
         let id = item.id.clone();
         self.tell(&AgentMessage::ItemChanged { item: item.clone() });
         self.items.push(Tracked {
@@ -628,6 +690,14 @@ fn is_time(word: &str) -> bool {
             .all(|c| c.is_ascii_digit() || matches!(c, 'h' | 'm' | 's' | ':' | '.'))
 }
 
+fn named(by_helper: bool, summary: String) -> String {
+    if by_helper {
+        format!("サブエージェント：{summary}")
+    } else {
+        summary
+    }
+}
+
 fn is_dialog(item: &Item) -> bool {
     matches!(
         item.detail,
@@ -654,6 +724,7 @@ mod tests {
 
     fn ask(key: &str) -> Signal {
         Signal::Asked(Ask {
+            by_helper: false,
             key: key.into(),
             detail: ItemDetail::Plan,
             summary: key.into(),
