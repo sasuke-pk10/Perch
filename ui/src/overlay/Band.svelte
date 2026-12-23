@@ -25,7 +25,7 @@
 </script>
 
 <button
-  class="band"
+  class={['band', { wide: label }]}
   aria-expanded={expanded}
   aria-label="Perch 稼働 {inbox.sessions.length}、未処理 {pending.length}{lost ? '、切断中' : ''}"
   {onclick}
@@ -57,6 +57,10 @@
   .band:hover,
   .band[aria-expanded='true'] {
     background: color-mix(in srgb, transparent, var(--ink) 8%);
+  }
+  /* 伸びた時はタスクバーのアイコンに重なるので、透かさない。 */
+  .band.wide {
+    background: var(--sky);
   }
   .call {
     overflow: hidden;

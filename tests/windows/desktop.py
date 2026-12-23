@@ -345,7 +345,8 @@ def main(perch):
         click(*perch.spot(perch.overlay.locator(".peek textarea")))
         write("手順を減らして")
         press(0x0D)
-        until(lambda: perch.overlay.get_by_text("差し戻し: 手順を減らして").count() or perch.overlay.locator(".band").inner_text(), "差し戻しが届かない")
+        until(lambda: perch.overlay.locator(".peek, .list").count() == 0, "返答しても閉じない")
+        until(lambda: perch.overlay.locator(".count:not(.calling)").count(), "差し戻しが届かない")
         perch.open_list()
         item(perch, "差し戻し: 手順を減らして")
 

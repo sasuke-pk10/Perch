@@ -157,10 +157,12 @@
     link.send({ type: 'reply', replyId, itemId: item.id, answer: content });
     // 項目が減って一覧が縮んでも、残りを続けて処理できるようにする。
     if (pendingCount > 1) pinned = true;
-    if (content.type !== 'key') {
-      peekItem = undefined;
-      host.returnFocus();
-    }
+    if (content.type === 'key') return;
+    const peeked = peekItem !== undefined;
+    peekItem = undefined;
+    // カーソルは一覧の外にあるので、残りがなければここで閉じる。
+    if (peeked && pendingCount <= 1) closeList();
+    else host.returnFocus();
   }
   function jump(item: Item) {
     peekItem = undefined;
