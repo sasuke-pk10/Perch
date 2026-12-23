@@ -7,6 +7,7 @@
 import ctypes
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -259,7 +260,8 @@ def main(perch):
 
     @check("最初の起動で設定画面が開き、WSL へ入れられる")
     def _():
-        settings.get_by_text("まだ入っていません").wait_for(timeout=30000)
+        # 使っていない WSL は自分で止まる。Perch は起こさず「停止中」と示し、そのままでも入れられる。
+        settings.get_by_text(re.compile("^(まだ入っていません|停止中)$")).first.wait_for(timeout=30000)
         shot("01-設定")
         settings.get_by_role("button", name="入れる", exact=True).first.click()
         settings.get_by_text("入れました").wait_for(timeout=30000)
