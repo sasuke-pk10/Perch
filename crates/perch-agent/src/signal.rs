@@ -14,6 +14,8 @@ pub enum Signal {
     Asked(Ask),
     /// 質問が出るかもしれない。自動で審査される時もあるので、画面に出るまで知らせない。
     MayAsk(Ask),
+    /// 答えを待たずに出した質問。答えは、手が空いた後に次の指示として送る。
+    Left(Ask),
     /// 質問や承認の結果が出て、ツールが動いた。
     ToolRan {
         key: String,
@@ -118,11 +120,27 @@ fn antigravity(event: &Value) -> Option<Signal> {
     }
     Some(match text(event, "hookEventName").as_str() {
         "SessionStart" => Signal::Started,
-        "PreToolUse" => Signal::Waits {
-            summary: text(&event["toolCall"]["args"]["questions"][0], "question"),
+        "PreToolUse" => {
+            let call = &event["toolCall"];
+            let questions = questions(&call["args"]["questions"]);
+            if questions.is_empty() {
+                return Some(Signal::Waits {
+                    summary: String::new(),
+                });
+            }
+            Signal::Asked(Ask {
+                key: text(call, "id"),
+                summary: questions[0].text.clone(),
+                detail: ItemDetail::Question { questions },
+                body: None,
+                transcript: None,
+            })
+        }
+        "PostToolUse" => Signal::ToolRan {
+            key: text(&event["toolCall"], "id"),
         },
         "PreInvocation" if event["invocationNum"] == 0 => Signal::Prompted,
-        "PreInvocation" | "PostToolUse" => Signal::Resumed,
+        "PreInvocation" => Signal::Resumed,
         "Stop" if event["fullyIdle"] == false => return None,
         "Stop" => match text(event, "terminationReason").as_str() {
             "ERROR" => Signal::Failed {
@@ -152,6 +170,9 @@ fn kiro(event: &Value) -> Option<Signal> {
 fn codex(event: &Value) -> Option<Signal> {
     Some(match text(event, "hook_event_name").as_str() {
         "PermissionRequest" => Signal::MayAsk(ask(event)),
+        "PostToolUse" if event["tool_name"] == "request_user_input_async" => {
+            Signal::Left(ask(event))
+        }
         "SessionStart" | "UserPromptSubmit" | "PostToolUse" | "Stop" => return claude(event),
         _ => return None,
     })
@@ -182,7 +203,7 @@ fn ask(event: &Value) -> Ask {
     let input = &event["tool_input"];
     let questions = questions(&input["questions"]);
     let (detail, summary, body) = match tool.as_str() {
-        "AskUserQuestion" if !questions.is_empty() => {
+        "AskUserQuestion" | "request_user_input_async" if !questions.is_empty() => {
             let summary = questions[0].text.clone();
             (ItemDetail::Question { questions }, summary, None)
         }
@@ -219,12 +240,19 @@ fn questions(value: &Value) -> Vec<Question> {
         .iter()
         .map(|question| Question {
             header: text(question, "header"),
-            text: text(question, "question"),
-            multi_select: question["multiSelect"] == true,
+            text: ["question", "title"]
+                .map(|field| text(question, field))
+                .into_iter()
+                .find(|text| !text.is_empty())
+                .unwrap_or_default(),
+            multi_select: question["multiSelect"] == true || question["is_multi_select"] == true,
             options: list(&question["options"])
                 .iter()
                 .map(|option| QuestionOption {
-                    label: text(option, "label"),
+                    // Antigravity の選択肢は、名前だけの文字列。
+                    label: option
+                        .as_str()
+                        .map_or_else(|| text(option, "label"), str::to_owned),
                     description: Some(text(option, "description"))
                         .filter(|description| !description.is_empty()),
                 })

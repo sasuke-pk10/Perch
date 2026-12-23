@@ -26,8 +26,15 @@ Until '合図の置き場所ができる' 15 { Test-Path $wake }
 Start-Sleep 2
 # 動いている WSL から置いた合図を、Perch が読んで消すか。
 $inside = (wsl.exe -d $distro -- wslpath -u ($wake -replace '\\', '/')).Trim()
-wsl.exe -d $distro -- touch "$inside/$distro"
-if ($LASTEXITCODE) { throw 'WSL から合図を置けない' }
+wsl.exe -d $distro -- test -d "$inside"
+if ($LASTEXITCODE) { throw 'WSL から合図の置き場所が見えない' }
+# Perch が先に読んで消すと touch は失敗を返すので、置いて消えるまでを何度か確かめる。
+$placed = $false
+foreach ($i in 1..5) {
+  wsl.exe -d $distro -- touch "$inside/$distro" 2>$null
+  if (-not $LASTEXITCODE) { $placed = $true; break }
+}
+if (-not $placed) { throw 'WSL から合図を置けない' }
 Until 'WSL の合図が届く' 10 { -not (Test-Path "$wake\$distro") }
 
 Get-Process Perch | Stop-Process -Force

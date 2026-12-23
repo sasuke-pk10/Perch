@@ -15,7 +15,7 @@
   let hooks = $state<Record<string, HookChange>>({});
   let opened = $state('');
   const callers = [
-    ['antigravity', 'Antigravity', '承認待ちに気づくには、~/.gemini/antigravity-cli/settings.json で "notifications": true にして、音を鳴らす必要があります。'],
+    ['antigravity', 'Antigravity', 'コマンドの承認は、登録しなくても届きます。ファイルなどの承認にも気づくには、~/.gemini/antigravity-cli/settings.json で "notifications": true にして、音を鳴らす必要があります。'],
     ['kiro', 'Kiro', '承認待ちが届くのは、Kiro CLI 3.4.0 以降です。'],
   ] as const;
 

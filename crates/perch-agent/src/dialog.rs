@@ -19,6 +19,52 @@ pub fn codex(rows: &[String]) -> Option<Dialog> {
     question(&menu, &above).or_else(|| approval(&menu, &above))
 }
 
+/// Antigravity のコマンドの承認。ほかの承認は形を確かめ切れていないので、読まない。
+pub fn antigravity(rows: &[String]) -> Option<Dialog> {
+    let menu = Menu::read(rows)?;
+    menu.position(is_antigravity_yes)?;
+    menu.position(is_antigravity_no)?;
+    let head = rows
+        .iter()
+        .rposition(|row| row.trim() == "Requesting permission for:")?;
+    let rows = &rows[head + 1..];
+    let end = rows
+        .iter()
+        .position(|row| row.trim() == "Run this command?")?;
+    let command: Vec<&str> = rows[..end].iter().map(|row| row.trim()).collect();
+    let command = command.join("\n").trim().to_owned();
+    // 省かれているなら、見えていない部分まで許可させてしまう。
+    if command.is_empty() || command.ends_with("...") || command.ends_with('…') {
+        return None;
+    }
+    Some(Dialog {
+        summary: command.lines().next().unwrap_or_default().to_owned(),
+        detail: ItemDetail::Approval {
+            tool: "Bash".to_owned(),
+            command,
+        },
+    })
+}
+
+pub fn is_antigravity_yes(label: &str) -> bool {
+    label == "Yes, run command"
+}
+
+pub fn is_antigravity_no(label: &str) -> bool {
+    label == "No, cancel"
+}
+
+/// Antigravity が、いま尋ねている質問から下。上には、ほかの質問も並んでいる。
+pub fn antigravity_question(rows: &[String]) -> Option<&[String]> {
+    let head = rows.iter().rposition(|row| {
+        row.strip_prefix("Question ")
+            .and_then(|rest| rest.split_once(": "))
+            .and_then(|(count, _)| count.split_once('/'))
+            .is_some_and(|(at, all)| at.parse::<u32>().is_ok() && all.parse::<u32>().is_ok())
+    })?;
+    Some(&rows[head..])
+}
+
 /// 選択肢の行から、キーの案内や説明を除いた名前だけを取り出す。
 pub fn codex_label(label: &str) -> &str {
     let label = label.split_once("  ").map_or(label, |(name, _)| name);

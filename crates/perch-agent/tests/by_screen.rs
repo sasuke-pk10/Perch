@@ -9,7 +9,9 @@ use std::{
 };
 
 use common::{Screen, Terminal, press};
-use perch_proto::{AgentMessage, Answer, Body, DeliveryOutcome, Item, ItemDetail, TerminalKey};
+use perch_proto::{
+    AgentMessage, Answer, Body, DeliveryOutcome, Item, ItemDetail, Selection, TerminalKey,
+};
 
 struct Home {
     dir: PathBuf,
@@ -67,7 +69,7 @@ fn shown(item: &Item) -> String {
 }
 
 #[test]
-fn 登録すると質問と完了が届き_矢印や決定のキーで答えられる() {
+fn 登録すると質問が選択肢つきで届き_選ぶか書くかして答えられる() {
     let home = Home::new("antigravity", "hooks");
     let file = home.dir.join(".gemini/config/hooks.json");
     assert!(home.hooks("show").contains("hook antigravity"));
@@ -75,24 +77,104 @@ fn 登録すると質問と完了が届き_矢印や決定のキーで答えら�
     home.hooks("add");
 
     let (terminal, mut screen) = home.start();
-    terminal.type_in("ask\r");
-    let item = screen.item();
-    assert_eq!(item.detail, ItemDetail::Waiting);
-    assert_eq!(item.summary, "どちらにしますか？");
-    assert!(shown(&item).contains("* 乙"));
-    screen.send(&item, press(&item, TerminalKey::Enter));
-    let done = screen.wait(|message| match message {
-        AgentMessage::ItemChanged { item }
-            if item.detail == ItemDetail::Done && item.body.is_some() =>
-        {
-            Some(item)
-        }
-        _ => None,
-    });
-    assert!(shown(&done).contains("終わりました: ask"));
+    let choose = |indexes: &[u32], text: Option<&str>| Selection {
+        option_indexes: indexes.to_vec(),
+        text: text.map(str::to_owned),
+    };
+    for (prompt, selections, answer) in [
+        ("ask", vec![choose(&[1], None)], "A1: 乙"),
+        ("ask", vec![choose(&[], Some("丙"))], "A1: 丙"),
+        (
+            "asks",
+            vec![
+                choose(&[1, 2], None),
+                choose(&[1], None),
+                choose(&[0], None),
+            ],
+            "A1: 芋, 米 / A2: いいえ / A3: はい",
+        ),
+        (
+            "asks",
+            vec![
+                choose(&[0], Some("むぎ")),
+                choose(&[0], None),
+                choose(&[], Some("明日まで")),
+            ],
+            "A1: 豆, むぎ / A2: はい / A3: 明日まで",
+        ),
+    ] {
+        terminal.type_in(&format!("{prompt}\r"));
+        let item = screen.wait(|message| match message {
+            AgentMessage::ItemChanged { item }
+                if matches!(item.detail, ItemDetail::Question { .. })
+                    && item.resolved_in_terminal.is_none() =>
+            {
+                Some(item)
+            }
+            _ => None,
+        });
+        assert_eq!(
+            screen.reply(&item, Answer::Selections { selections }),
+            DeliveryOutcome::Delivered
+        );
+        terminal.wait_for(&format!("終わりました: {answer}"));
+    }
 
     home.hooks("remove");
     assert!(!file.exists());
+}
+
+#[test]
+fn コマンドの承認は_登録しなくても今回だけ許可でき_断って理由を伝えられる() {
+    let home = Home::new("antigravity", "command");
+    let (terminal, mut screen) = home.start();
+    let next = |screen: &Screen| {
+        screen.wait(|message| match message {
+            AgentMessage::ItemChanged { item }
+                if matches!(item.detail, ItemDetail::Approval { .. })
+                    && item.resolved_in_terminal.is_none() =>
+            {
+                Some(item)
+            }
+            _ => None,
+        })
+    };
+    terminal.type_in("command\r");
+    let item = next(&screen);
+    let ItemDetail::Approval { command, .. } = &item.detail else {
+        panic!("{item:?}");
+    };
+    assert_eq!(
+        command,
+        "npm run deploy -- --target production --region ap-northeast-1"
+    );
+    let decide = |approve, feedback: Option<&str>| Answer::Decision {
+        approve,
+        feedback: feedback.map(str::to_owned),
+    };
+    assert_eq!(
+        screen.reply(&item, decide(true, None)),
+        DeliveryOutcome::Delivered
+    );
+    terminal.wait_for("終わりました: 今回だけ許可");
+
+    terminal.type_in("command\r");
+    let item = next(&screen);
+    screen.send(&item, decide(false, Some("先に試して")));
+    terminal.wait_for("終わりました: 先に試して");
+
+    // 端末で断ると Hook は何も届かないので、画面から消えたことで片付ける。
+    terminal.type_in("command\r");
+    let item = next(&screen);
+    terminal.type_in("\x1b");
+    screen.wait(|message| match message {
+        AgentMessage::ItemChanged { item: now }
+            if now.id == item.id && now.resolved_in_terminal == Some(true) =>
+        {
+            Some(())
+        }
+        _ => None,
+    });
 }
 
 #[test]

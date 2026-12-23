@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Codex 0.180.0 の承認画面（実物を採取）と質問画面（公開ソース）を写し取った代役。
-入力欄に bash / auto / odd / ask のどれかを送ると、その場面になる。
+"""Codex 0.180.0 の承認画面と待たない質問（実物を採取）、待つ質問の画面（公開ソース）を写し取った代役。
+入力欄に bash / auto / odd / ask / left のどれかを送ると、その場面になる。
 FAKE_TRUST=1 の時だけ、利用者が Hook を認めた後として `-c` の Hook を動かす。"""
 
 import json
@@ -123,6 +123,10 @@ def turn(prompt):
         draw(["  Allow Codex to run this?", "", "  $ ls", "", "› 1. Allow", "  2. Deny"])
         key()
         return stop("進んだ")
+    if prompt == "left":
+        questions = [{"title": "色は？", "options": ["青", "緑"]}, {"title": "大きさは？", "options": ["大", "小"]}]
+        hook("PostToolUse", tool_name="request_user_input_async", tool_input={"questions": questions}, tool_response='{"accepted":true}')
+        return stop("了解")
     if prompt == "ask":
         return stop("回答: " + ask())
     return stop("受け取り: " + prompt)

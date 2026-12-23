@@ -23,7 +23,6 @@ use perch_proto::{Answer, Cli, DeliveryOutcome, Item, ItemDetail, TerminalKey, U
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    dialog,
     drive::{self, Console},
     inject::{self, Step},
     menu::Menu,
@@ -215,10 +214,22 @@ impl Service {
 
     fn reply(&self, reply_id: String, item_id: &str, answer: &Answer) {
         let _turn = self.hand.lock();
-        let Some((cli, item)) = self.tracker.cli().zip(self.tracker.begin_reply(item_id)) else {
+        let Some((cli, mut item)) = self.tracker.cli().zip(self.tracker.begin_reply(item_id))
+        else {
             self.tracker.refuse_reply(item_id, reply_id);
             return;
         };
+        let mut answer = answer.clone();
+        if self.tracker.is_left(item_id)
+            && let (ItemDetail::Question { questions }, Answer::Selections { selections }) =
+                (&item.detail, &answer)
+        {
+            answer = Answer::Text {
+                text: drive::in_words(questions, selections),
+            };
+            item.detail = ItemDetail::Done;
+        }
+        let answer = &answer;
         // 待ちは、決めるキーを送って画面が進んだら終わったとみなす。
         let done = match answer {
             Answer::Key { key, .. } => matches!(key, TerminalKey::Enter | TerminalKey::Escape),
@@ -263,8 +274,7 @@ impl Service {
         let Some(cli) = self.tracker.cli() else {
             return;
         };
-        // 質問を Hook で知らせてくれない CLI は、画面を見続ける。
-        let by_screen = cli == Cli::Codex;
+        let by_screen = drive::reads_screen(cli);
         let mut unread_since = None;
         let mut told = false;
         loop {
@@ -279,7 +289,7 @@ impl Service {
                 self.choosing.store(choosing, Ordering::Relaxed);
                 self.tracker.refresh(&seen.rows);
                 if by_screen {
-                    let dialog = dialog::codex(&seen.rows);
+                    let dialog = drive::read_dialog(cli, &seen.rows);
                     if choosing && dialog.is_none() && self.tracker.expects() {
                         let since = *unread_since.get_or_insert_with(Instant::now);
                         if !told && since.elapsed() >= UNREAD_FOR {

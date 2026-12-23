@@ -28,6 +28,8 @@ const GONE_FOR: Duration = Duration::from_millis(1500);
 struct Tracked {
     item: Item,
     key: Option<String>,
+    /// CLI は待っておらず、答えを次の指示として送る質問か。
+    left: bool,
     added_at: Instant,
     /// Perch からの返答を書き込んでいる最中か。
     replying: bool,
@@ -45,6 +47,8 @@ struct State {
     listeners: Vec<Sender<AgentMessage>>,
     /// 画面に出れば質問になる、Hook からの予告。
     expected: Vec<Ask>,
+    /// 答えを待たずに出された質問。CLI の手が空いたら積む。
+    left: Vec<Ask>,
     /// 描きかけを読まないよう、続けて2度同じものを見てから積む。
     glimpsed: Option<Dialog>,
     prompts: u64,
@@ -83,6 +87,7 @@ impl Tracker {
                     items: Vec::new(),
                     listeners: Vec::new(),
                     expected: Vec::new(),
+                    left: Vec::new(),
                     glimpsed: None,
                     prompts: 0,
                     created: 0,
@@ -131,11 +136,13 @@ impl Tracker {
         match signal {
             Signal::Started => {
                 state.expected.clear();
+                state.left.clear();
                 state.settle(|_| true);
                 state.set_activity(SessionActivity::Idle);
             }
             Signal::Prompted => {
                 state.expected.clear();
+                state.left.clear();
                 state.prompts += 1;
                 state.settle(|_| true);
                 state.set_activity(SessionActivity::Working);
@@ -152,6 +159,7 @@ impl Tracker {
                 state.set_activity(SessionActivity::Waiting);
             }
             Signal::MayAsk(ask) => state.expected.push(ask),
+            Signal::Left(ask) => state.left.push(ask),
             Signal::ToolRan { key } => {
                 state.expected.retain(|ask| ask.key != key);
                 let mut first = true;
@@ -161,8 +169,15 @@ impl Tracker {
             Signal::Finished { message } => {
                 state.expected.clear();
                 state.settle(|_| true);
-                added = Some(state.add_result(&self.id, ItemDetail::Done, message, "完了しました"));
-                state.set_activity(SessionActivity::Idle);
+                let left = std::mem::take(&mut state.left);
+                if left.is_empty() {
+                    added =
+                        Some(state.add_result(&self.id, ItemDetail::Done, message, "完了しました"));
+                    state.set_activity(SessionActivity::Idle);
+                } else {
+                    added = Some(state.add_left(&self.id, left, message));
+                    state.set_activity(SessionActivity::Waiting);
+                }
             }
             Signal::Failed { message } => {
                 state.settle(|_| true);
@@ -242,6 +257,10 @@ impl Tracker {
             .filter(|kept| !kept.settled && !kept.replying && kept.item.replyable)?;
         kept.replying = true;
         Some(kept.item.clone())
+    }
+
+    pub fn is_left(&self, item_id: &str) -> bool {
+        self.lock().find(item_id).is_some_and(|kept| kept.left)
     }
 
     pub fn refuse_reply(&self, item_id: &str, reply_id: String) {
@@ -456,6 +475,7 @@ impl State {
         self.items.push(Tracked {
             item,
             key,
+            left: false,
             added_at: Instant::now(),
             replying: false,
             settled: false,
@@ -475,6 +495,24 @@ impl State {
     ) -> String {
         let summary = signal::first_line(&message).unwrap_or(otherwise).to_owned();
         self.add(session_id, detail, summary, signal::markdown(message), None)
+    }
+
+    /// 1つの指示でまとめて答えるので、1つの項目にする。
+    fn add_left(&mut self, session_id: &str, left: Vec<Ask>, message: String) -> String {
+        let summary = left[0].summary.clone();
+        let questions = left
+            .into_iter()
+            .flat_map(|ask| match ask.detail {
+                ItemDetail::Question { questions } => questions,
+                _ => Vec::new(),
+            })
+            .collect();
+        let detail = ItemDetail::Question { questions };
+        let id = self.add(session_id, detail, summary, signal::markdown(message), None);
+        if let Some(kept) = self.find(&id) {
+            kept.left = true;
+        }
+        id
     }
 
     /// 答えが要らなくなった項目を片付ける。返答の書き込み中なら、その結果に任せる。

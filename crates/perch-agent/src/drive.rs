@@ -12,7 +12,7 @@ use perch_proto::{
 
 use crate::{
     control::{Refusal, Reply},
-    dialog,
+    dialog::{self, Dialog},
     inject::{self, Step},
     menu::{Menu, region, squeeze},
     screen::Snapshot,
@@ -47,6 +47,7 @@ pub fn answer(
         (ItemDetail::Question { questions }, Answer::Selections { selections }) => {
             match (cli, &questions[..], &selections[..]) {
                 (Cli::Codex, [question], [selection]) => hand.codex_question(question, selection),
+                (Cli::Antigravity, ..) => hand.antigravity_questions(questions, selections),
                 _ => hand.questions(questions, selections),
             }
         }
@@ -59,6 +60,46 @@ pub fn answer(
         (ItemDetail::Done | ItemDetail::Error, Answer::Text { text }) => hand.text(text, true),
         (ItemDetail::Waiting, Answer::Text { text }) => hand.text(text, false),
         _ => Err(DeliveryOutcome::NotWritten),
+    }
+}
+
+/// 選んだものを、次の指示として送る文章にする。
+pub fn in_words(questions: &[Question], selections: &[Selection]) -> String {
+    let answers: Vec<String> = questions
+        .iter()
+        .zip(selections)
+        .map(|(question, selection)| {
+            let chosen = selection
+                .option_indexes
+                .iter()
+                .filter_map(|index| question.options.get(*index as usize))
+                .map(|option| option.label.as_str());
+            let text = selection.text.as_deref().map(str::trim);
+            let answer: Vec<&str> = chosen.chain(text.filter(|text| !text.is_empty())).collect();
+            (question.text.as_str(), answer.join("、"))
+        })
+        .filter(|(_, answer)| !answer.is_empty())
+        .map(|(question, answer)| {
+            if questions.len() == 1 {
+                answer
+            } else {
+                format!("{question} → {answer}")
+            }
+        })
+        .collect();
+    answers.join("\n")
+}
+
+/// 承認を Hook で知らせてくれず、画面から読む CLI か。
+pub fn reads_screen(cli: Cli) -> bool {
+    matches!(cli, Cli::Codex | Cli::Antigravity)
+}
+
+pub fn read_dialog(cli: Cli, rows: &[String]) -> Option<Dialog> {
+    match cli {
+        Cli::Codex => dialog::codex(rows),
+        Cli::Antigravity => dialog::antigravity(rows),
+        Cli::Claude | Cli::Kiro => None,
     }
 }
 
@@ -76,8 +117,8 @@ pub fn is_shown(cli: Cli, item: &Item, rows: &[String]) -> bool {
         }
         ItemDetail::Approval { tool, command } => {
             approve_once(cli, &menu).is_some()
-                && if cli == Cli::Codex {
-                    dialog::codex(rows)
+                && if reads_screen(cli) {
+                    read_dialog(cli, rows)
                         .is_some_and(|dialog| is_same_approval(&item.detail, &dialog.detail))
                 } else {
                     shows_approval(rows, tool, command)
@@ -160,6 +201,64 @@ impl Hand<'_> {
         Ok(())
     }
 
+    /// 番号で選ぶと次の質問へ進み、最後の質問に答えるとすべて送られる。
+    fn antigravity_questions(
+        &mut self,
+        questions: &[Question],
+        selections: &[Selection],
+    ) -> Pressed {
+        if questions.len() != selections.len() || questions.is_empty() {
+            return self.give_up();
+        }
+        for (question, selection) in questions.iter().zip(selections) {
+            let menu = self
+                .expect(|rows, menu| shows_question(rows, menu, question).then(|| menu.clone()))?;
+            let own = question.options.len();
+            let has_own = menu
+                .choices
+                .get(own)
+                .is_some_and(|choice| choice.label.starts_with("Write-in"));
+            let text = selection
+                .text
+                .as_deref()
+                .filter(|text| !text.trim().is_empty());
+            let wanted: Vec<usize> = selection
+                .option_indexes
+                .iter()
+                .map(|index| *index as usize)
+                .collect();
+            if wanted.iter().any(|index| *index >= own) || (text.is_some() && !has_own) {
+                return self.give_up();
+            }
+            if question.multi_select {
+                self.check(question, &menu, &wanted)?;
+            }
+            if let Some(text) = text {
+                self.digit(own)?;
+                self.wait_for(|seen| after_answer_mark(&seen.rows).is_some())?;
+                self.paste(text, false)?;
+                let start: String = squeeze(first_line(text).unwrap_or_default())
+                    .chars()
+                    .take(8)
+                    .collect();
+                self.wait_for(|seen| {
+                    after_answer_mark(&seen.rows)
+                        .is_some_and(|rows| squeeze(&rows.concat()).contains(&start))
+                })?;
+                self.enter()?;
+            } else if question.multi_select {
+                // 自由入力の欄にいると、Enter はその欄を開いてしまう。
+                self.expect(|_, menu| (menu.cursor? < own).then_some(()))?;
+                self.press(b"\r")?;
+            } else if let [index] = wanted[..] {
+                self.digit(index)?;
+            } else {
+                return self.give_up();
+            }
+        }
+        Ok(())
+    }
+
     fn check(&mut self, question: &Question, menu: &Menu, wanted: &[usize]) -> Pressed {
         for index in 0..question.options.len() {
             let want = Some(wanted.contains(&index));
@@ -208,8 +307,8 @@ impl Hand<'_> {
         feedback: Option<&str>,
     ) -> Pressed {
         let menu = self.shown(cli, item)?;
-        if !approve && cli == Cli::Codex {
-            return self.codex_refusal(&menu, feedback);
+        if !approve && reads_screen(cli) {
+            return self.stopping_refusal(cli, &menu, feedback);
         }
         if approve {
             return match approve_once(cli, &menu) {
@@ -238,9 +337,13 @@ impl Hand<'_> {
         self.fill(position, feedback)
     }
 
-    /// 拒否すると Codex は止まって入力を待つので、理由は次の指示として送る。
-    fn codex_refusal(&mut self, menu: &Menu, feedback: Option<&str>) -> Pressed {
-        let Some(position) = menu.position(dialog::is_codex_no) else {
+    /// 拒否すると CLI が止まって入力を待つので、理由は次の指示として送る。
+    fn stopping_refusal(&mut self, cli: Cli, menu: &Menu, feedback: Option<&str>) -> Pressed {
+        let is_no = match cli {
+            Cli::Antigravity => dialog::is_antigravity_no,
+            _ => dialog::is_codex_no,
+        };
+        let Some(position) = menu.position(is_no) else {
             return self.give_up();
         };
         self.digit(position)?;
@@ -483,7 +586,19 @@ fn shows_question(rows: &[String], menu: &Menu, question: &Question) -> bool {
             .iter()
             .zip(&menu.choices)
             .all(|(option, choice)| same(&choice.label, &option.label))
-        && squeeze(&region(rows).concat()).contains(&squeeze(&question.text))
+        && squeeze(
+            &dialog::antigravity_question(rows)
+                .unwrap_or_else(|| region(rows))
+                .concat(),
+        )
+        .contains(&squeeze(&question.text))
+}
+
+/// Antigravity の自由入力の欄。
+fn after_answer_mark(rows: &[String]) -> Option<&[String]> {
+    let rows = dialog::antigravity_question(rows)?;
+    let at = rows.iter().rposition(|row| row.trim() == "Your answer:")?;
+    Some(&rows[at + 1..])
 }
 
 fn submit(menu: &Menu) -> Option<usize> {
@@ -495,7 +610,8 @@ fn approve_once(cli: Cli, menu: &Menu) -> Option<usize> {
     match cli {
         Cli::Claude => menu.position(|label| label == "Yes"),
         Cli::Codex => menu.position(dialog::is_codex_yes),
-        Cli::Antigravity | Cli::Kiro => None,
+        Cli::Antigravity => menu.position(dialog::is_antigravity_yes),
+        Cli::Kiro => None,
     }
 }
 

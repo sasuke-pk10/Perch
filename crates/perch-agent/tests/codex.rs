@@ -150,3 +150,26 @@ fn 承認画面の文言が変わっても_待っていることは知らせる(
     delivered(&screen);
     terminal.wait_for("進んだ");
 }
+
+#[test]
+fn 待たずに出された質問は_完了でなく質問として届き_答えが次の指示になる() {
+    let (terminal, mut screen) = codex("left", &[("FAKE_TRUST", "1")]);
+    terminal.type_in("left\r");
+    let item = screen.item();
+    let ItemDetail::Question { questions } = &item.detail else {
+        panic!("{item:?}");
+    };
+    assert_eq!(questions[1].options[1].label, "小");
+    // 画面に選択肢が出ない質問なので、しばらく経っても片付けない。
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let choose = |index| Selection {
+        option_indexes: vec![index],
+        text: None,
+    };
+    let selections = vec![choose(1), choose(0)];
+    assert_eq!(
+        screen.reply(&item, Answer::Selections { selections }),
+        DeliveryOutcome::Delivered
+    );
+    terminal.wait_for("大きさは？ → 大");
+}

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Antigravity CLI の代役。Hook の形式は公式資料どおりだが、画面は仮のもの。
-実物の質問・承認画面は確かめていないので、Perch が画面の形に頼らないことの確認に使う。
-入力欄に ask / permit / twice / numbers / title を送ると、その場面になる。"""
+"""Antigravity CLI の代役。
+ask / asks / command は、1.6.3 の実物から写し取った Hook と画面。
+permit / twice / numbers は、見覚えのない画面でも気づけることを確かめるための架空のもの。"""
 
 import json
 import os
@@ -30,6 +30,78 @@ def show(*lines):
     sys.stdout.flush()
 
 
+def key():
+    """1回分の打鍵か、貼り付けた文章。"""
+    data = os.read(0, 1024).decode()
+    if data.startswith("\x1b[200~"):
+        while not data.endswith("\x1b[201~"):
+            data += os.read(0, 1024).decode()
+        return "paste", data[6:-6]
+    return "key", data
+
+
+def menu(lines, at):
+    return [("> " if at == i else "  ") + f"{i + 1}. {line}" for i, line in enumerate(lines)]
+
+
+def question(number, count, asked):
+    """1つの質問。番号で決まり、複数選択では印が付くだけ。"""
+    many, own = asked["is_multi_select"], len(asked["options"])
+    at, marks, writing, text = 0, set(), False, ""
+    while True:
+        names = [f"[{'x' if i in marks else ' '}] {name}" if many else name for i, name in enumerate(asked["options"])]
+        lines = [f"? {one['question']}" for one in QUESTIONS] + ["Question", "─" * 40, f"Question {number}/{count}: {asked['question']}", ""]
+        lines += menu(names + ["Write-in..."], at)
+        lines += ["  Your answer:", f"  {text}", "  enter Submit · esc Back"] if writing else ["", "  ↑/↓ Navigate · enter Select · esc Skip"]
+        show(*lines)
+        kind, value = key()
+        if writing:
+            if kind == "paste":
+                text += value
+            elif value == "\r" and text:
+                return ", ".join([asked["options"][i] for i in sorted(marks)] + [text])
+            continue
+        if value == "\x1b":
+            return "User Skipped"
+        if value.isdigit() and int(value) <= own + 1:
+            at = int(value) - 1
+            if at == own:
+                writing = True
+            elif many:
+                marks ^= {at}
+            else:
+                return asked["options"][at]
+        elif value == "\r":
+            return ", ".join(asked["options"][i] for i in sorted(marks)) if many else asked["options"][at]
+
+
+def ask(questions):
+    global QUESTIONS
+    QUESTIONS = questions
+    call = {"id": f"call_{turns}", "name": "ask_question", "args": {"questions": questions}}
+    hook("PreToolUse", stepIdx=2, toolCall=call)
+    sys.stdout.write("\x07\x1b]9;Antigravity CLI needs tool confirmation\x07")
+    answers = [f"A{i + 1}: {question(i + 1, len(questions), one)}" for i, one in enumerate(questions)]
+    hook("PostToolUse", stepIdx=2, toolCall=call, result="\n".join(answers), error="")
+    hook("PreInvocation", invocationNum=1)
+    return " / ".join(answers)
+
+
+def command():
+    """コマンドの承認。断ると、何の Hook も出さずに入力欄へ戻る。"""
+    run = "npm run deploy -- --target production --region ap-northeast-1"
+    names = ["Yes, run command", f"Yes, and always allow in this conversation for commands that start with '{run}'", f"Yes, and always allow for commands that start with '{run}' (Persist to settings.json)", "No, cancel"]
+    at = 0
+    sys.stdout.write("\x07")
+    while True:
+        show("> 前の指示", f"● Ran ({run})", "Command", "Requesting permission for:", f"   {run}", "", "Run this command?", *menu(names, at), "", "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command")
+        _, value = key()
+        if value in ("\x1b", "4"):
+            return None
+        if value in "123":
+            return ["今回だけ許可", "会話の間ずっと許可", "設定に保存して許可"][int(value) - 1]
+
+
 def wait():
     text = ""
     while not text.endswith("\r"):
@@ -48,12 +120,21 @@ try:
         if prompt == "exit":
             break
         hook("PreInvocation", invocationNum=0)
+        turns += 1
         if prompt == "ask":
-            call = {"name": "ask_question", "args": {"questions": [{"question": "どちらにしますか？", "options": ["甲", "乙"]}]}}
-            hook("PreToolUse", toolCall=call)
-            show("どちらにしますか？", "* 甲", "* 乙")
-            wait()
-            hook("PostToolUse", toolCall=call)
+            prompt = ask([{"question": "どちらにしますか？", "options": ["甲", "乙"], "is_multi_select": False}])
+        elif prompt == "asks":
+            same = ["はい", "いいえ"]
+            prompt = ask([
+                {"question": "付け合わせは？", "options": ["豆", "芋", "米"], "is_multi_select": True},
+                {"question": "包みますか？", "options": same, "is_multi_select": False},
+                {"question": "急ぎますか？", "options": same, "is_multi_select": False},
+            ])
+        elif prompt == "command":
+            prompt = command()
+            if prompt is None:
+                show("  ⎿  Interrupted · What should Antigravity CLI do instead?", "", "> Auto mode")
+                continue
         elif prompt == "permit":
             show("Allow this command?", "* Yes")
             sys.stdout.write("\x07")
@@ -73,7 +154,7 @@ try:
                     at = 1 if pressed in (b"\x1b[B", b"\x1bOB") else at
         elif prompt == "title":
             sys.stdout.write("\x1b]0;busy\x07")
-        show("終わりました: " + prompt)
+        show("終わりました: " + prompt, "", "> Auto mode")
         sys.stdout.write("\x07")
         sys.stdout.flush()
         hook("Stop", terminationReason="NO_TOOL_CALL", fullyIdle=True)

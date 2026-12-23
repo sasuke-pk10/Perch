@@ -23,7 +23,9 @@ impl Menu {
         let mut marked = false;
         let mut expected = None;
         for row in region(rows).iter().rev() {
-            marked |= row.trim_start().starts_with(MARKS);
+            // 「>」は引用にも使われるので、番号に付いている時だけ印とみなす。
+            marked |= row.trim_start().starts_with(['❯', '›'])
+                || row.trim_start().starts_with('>') && numbered(row).is_some();
             let Some((number, label)) = numbered(row) else {
                 continue;
             };
@@ -60,12 +62,16 @@ impl Menu {
 pub fn region(rows: &[String]) -> &[String] {
     let start = rows
         .iter()
-        .rposition(|row| row.starts_with(MARKS) && numbered(row).is_none())
+        .rposition(|row| {
+            let is_input = row.starts_with(['❯', '›']) || row == ">" || row.starts_with("> ");
+            is_input && numbered(row).is_none()
+        })
         .map_or(0, |row| row + 1);
     &rows[start..]
 }
 
-const MARKS: [char; 2] = ['❯', '›'];
+/// 順に Claude Code、Codex、Antigravity の印。
+const MARKS: [char; 3] = ['❯', '›', '>'];
 
 fn numbered(row: &str) -> Option<(usize, &str)> {
     let row = row.trim_start().trim_start_matches(MARKS).trim_start();
