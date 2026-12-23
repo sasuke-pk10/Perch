@@ -47,6 +47,7 @@ pub fn answer(
         (ItemDetail::Question { questions }, Answer::Selections { selections }) => {
             match (cli, &questions[..], &selections[..]) {
                 (Cli::Codex, [question], [selection]) => hand.codex_question(question, selection),
+                (Cli::Kiro, [question], [selection]) => hand.kiro_question(question, selection),
                 (Cli::Antigravity, ..) => hand.antigravity_questions(questions, selections),
                 _ => hand.questions(questions, selections),
             }
@@ -92,14 +93,15 @@ pub fn in_words(questions: &[Question], selections: &[Selection]) -> String {
 
 /// 承認を Hook で知らせてくれず、画面から読む CLI か。
 pub fn reads_screen(cli: Cli) -> bool {
-    matches!(cli, Cli::Codex | Cli::Antigravity)
+    matches!(cli, Cli::Codex | Cli::Antigravity | Cli::Kiro)
 }
 
 pub fn read_dialog(cli: Cli, rows: &[String]) -> Option<Dialog> {
     match cli {
         Cli::Codex => dialog::codex(rows),
         Cli::Antigravity => dialog::antigravity(rows),
-        Cli::Claude | Cli::Kiro => None,
+        Cli::Kiro => dialog::kiro(rows),
+        Cli::Claude => None,
     }
 }
 
@@ -312,7 +314,7 @@ impl Hand<'_> {
         }
         if approve {
             return match approve_once(cli, &menu) {
-                Some(position) => self.digit(position),
+                Some(position) => self.choose(cli, position),
                 None => self.give_up(),
             };
         }
@@ -341,17 +343,61 @@ impl Hand<'_> {
     fn stopping_refusal(&mut self, cli: Cli, menu: &Menu, feedback: Option<&str>) -> Pressed {
         let is_no = match cli {
             Cli::Antigravity => dialog::is_antigravity_no,
+            Cli::Kiro => |label: &str| label == "Deny once",
             _ => dialog::is_codex_no,
         };
         let Some(position) = menu.position(is_no) else {
             return self.give_up();
         };
-        self.digit(position)?;
+        self.choose(cli, position)?;
         let Some(feedback) = feedback.filter(|text| !text.trim().is_empty()) else {
             return Ok(());
         };
         self.wait_for(|seen| Menu::read(&seen.rows).is_none())?;
         self.text(feedback, true)
+    }
+
+    fn choose(&mut self, cli: Cli, position: usize) -> Pressed {
+        if cli != Cli::Kiro {
+            return self.digit(position);
+        }
+        self.move_to(position, |menu| menu.cursor)?;
+        self.press(b"\r")
+    }
+
+    /// 番号キーの効かない選択肢で、印を動かす。
+    fn move_to(&mut self, position: usize, at: impl Fn(&Menu) -> Option<usize>) -> Pressed {
+        let from = self.expect(|_, menu| at(menu))?;
+        let arrow: &[u8] = if from < position {
+            b"\x1b[B"
+        } else {
+            b"\x1b[A"
+        };
+        for _ in 0..from.abs_diff(position) {
+            self.press(arrow)?;
+        }
+        self.expect(|_, menu| (at(menu) == Some(position)).then_some(()))
+    }
+
+    /// 自由記述の行には番号がなく、印がそこにある時は選択肢の外と読める。
+    fn kiro_question(&mut self, question: &Question, selection: &Selection) -> Pressed {
+        self.expect(|rows, menu| shows_question(rows, menu, question).then_some(()))?;
+        let own = question.options.len();
+        let at = |menu: &Menu| Some(menu.cursor.unwrap_or(own));
+        let text = selection
+            .text
+            .as_deref()
+            .filter(|text| !text.trim().is_empty());
+        match (text, &selection.option_indexes[..]) {
+            (Some(text), _) => {
+                self.move_to(own, at)?;
+                self.paste(text, false)?;
+                self.wait_for(|seen| is_typed(seen, text))?;
+            }
+            (None, [index]) if (*index as usize) < own => self.move_to(*index as usize, at)?,
+            _ => return self.give_up(),
+        }
+        self.enter()
     }
 
     /// Codex の自由記述は、選択肢に添えるメモとして書く。
@@ -611,7 +657,7 @@ fn approve_once(cli: Cli, menu: &Menu) -> Option<usize> {
         Cli::Claude => menu.position(|label| label == "Yes"),
         Cli::Codex => menu.position(dialog::is_codex_yes),
         Cli::Antigravity => menu.position(dialog::is_antigravity_yes),
-        Cli::Kiro => None,
+        Cli::Kiro => menu.position(|label| label == "Allow once"),
     }
 }
 

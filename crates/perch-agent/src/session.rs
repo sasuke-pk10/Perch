@@ -377,12 +377,19 @@ impl Tracker {
             .position(|ask| drive::is_same_approval(&ask.detail, &dialog.detail))
             .map(|at| state.expected.remove(at));
         // 画面では長いコマンドが省かれるので、全文は Hook のものを使う。
+        let mut summary = dialog.summary;
         let (detail, body, key) = match expected {
-            Some(ask) => (ask.detail, ask.body, Some(ask.key)),
-            None => (dialog.detail, None, None),
+            Some(ask) => {
+                // 画面の幅で折り返された見出しは、途中で切れている。
+                if ask.summary.starts_with(&summary) {
+                    summary = ask.summary;
+                }
+                (ask.detail, ask.body, Some(ask.key))
+            }
+            None => (dialog.detail, dialog.body, None),
         };
         state.show();
-        state.add(&self.id, detail, dialog.summary, body, key);
+        state.add(&self.id, detail, summary, body, key);
         state.set_activity(SessionActivity::Waiting);
         self.shared.1.notify_all();
     }

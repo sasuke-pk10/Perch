@@ -263,30 +263,100 @@ fn 完了の音は_入力待ちと二重に知らせない() {
     }
 }
 
+fn next_open(screen: &Screen) -> Item {
+    screen.wait(|message| match message {
+        AgentMessage::ItemChanged { item }
+            if item.resolved_in_terminal.is_none() && item.detail != ItemDetail::Done =>
+        {
+            Some(item)
+        }
+        _ => None,
+    })
+}
+
 #[test]
-fn kiro_の承認待ちに気づき_自動で認められたものは知らせない() {
-    let home = Home::new("kiro", "permit");
+fn kiro_の承認と質問に_番号キーを使わずに答えられる() {
+    for registered in [true, false] {
+        let home = Home::new("kiro", if registered { "hooks" } else { "bare" });
+        if registered {
+            home.hooks("add");
+        }
+        let (terminal, mut screen) = home.start();
+        let decide = |approve, feedback: Option<&str>| Answer::Decision {
+            approve,
+            feedback: feedback.map(str::to_owned),
+        };
+        terminal.type_in("permit\r");
+        let item = next_open(&screen);
+        let ItemDetail::Approval { command, .. } = &item.detail else {
+            panic!("{item:?}");
+        };
+        assert_eq!(
+            command,
+            "npm run deploy -- --target production --region ap-northeast-1"
+        );
+        assert_eq!(
+            screen.reply(&item, decide(true, None)),
+            DeliveryOutcome::Delivered
+        );
+        terminal.wait_for("終わりました: 今回だけ許可");
+
+        terminal.type_in("write\r");
+        let item = next_open(&screen);
+        let body = format!("{:?}", item.body);
+        assert!(
+            body.contains(if registered {
+                "二行目"
+            } else {
+                "added 2 lines"
+            }),
+            "{body}"
+        );
+        assert_eq!(
+            screen.reply(&item, decide(false, None)),
+            DeliveryOutcome::Delivered
+        );
+        terminal.wait_for("終わりました: 拒否");
+
+        for (indexes, text, answer) in [
+            (vec![1], None, "緑"),
+            (vec![], Some("むらさき"), "むらさき"),
+        ] {
+            terminal.type_in("ask\r");
+            let item = next_open(&screen);
+            let ItemDetail::Question { questions } = &item.detail else {
+                panic!("{item:?}");
+            };
+            assert_eq!(questions[0].options[0].label, "青");
+            assert_eq!(
+                questions[0].options[1].description.as_deref(),
+                Some("森の色")
+            );
+            let selections = vec![Selection {
+                option_indexes: indexes,
+                text: text.map(str::to_owned),
+            }];
+            assert_eq!(
+                screen.reply(&item, Answer::Selections { selections }),
+                DeliveryOutcome::Delivered
+            );
+            terminal.wait_for(&format!("終わりました: {answer}"));
+        }
+
+        terminal.type_in("permit\r");
+        let item = next_open(&screen);
+        screen.send(&item, decide(false, Some("先に試して")));
+        terminal.wait_for("終わりました: 先に試して");
+        home.hooks("remove");
+        assert!(!home.dir.join(".kiro/hooks/perch.json").exists());
+    }
+}
+
+#[test]
+fn kiro_が自動で認めたものは知らせず_完了だけを知らせる() {
+    let home = Home::new("kiro", "trusted");
     home.hooks("add");
-    let (terminal, mut screen) = home.start();
-    terminal.type_in("permit\r");
-    let item = screen.item();
-    assert_eq!(
-        (&item.detail, item.summary.as_str()),
-        (&ItemDetail::Waiting, "npm test")
-    );
-    assert!(shown(&item).contains("Allow shell?"));
-    screen.send(&item, press(&item, TerminalKey::Enter));
-    terminal.wait_for("終わりました: permit");
-    let next = |id: String| {
-        screen.wait(|message| match message {
-            AgentMessage::ItemChanged { item } if item.id != id => Some(item),
-            _ => None,
-        })
-    };
-    let done = next(item.id);
-    assert_eq!(done.detail, ItemDetail::Done);
+    let (terminal, screen) = home.start();
     terminal.type_in("trusted\r");
-    assert_eq!(next(done.id).detail, ItemDetail::Done);
-    home.hooks("remove");
-    assert!(!home.dir.join(".kiro/hooks/perch.json").exists());
+    assert_eq!(screen.item().detail, ItemDetail::Done);
 }

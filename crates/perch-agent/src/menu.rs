@@ -18,6 +18,18 @@ pub struct Menu {
 impl Menu {
     /// 画面の一番下にある選択肢を読む。会話の中の番号つきの文章は選ばない。
     pub fn read(rows: &[String]) -> Option<Self> {
+        if let Some((_, options)) = kiro_panel(rows) {
+            return Some(Self {
+                cursor: options.iter().position(|row| is_marked(row)),
+                choices: options
+                    .iter()
+                    .map(|row| Choice {
+                        label: unmarked(row).to_owned(),
+                        checked: None,
+                    })
+                    .collect(),
+            });
+        }
         let mut choices = Vec::new();
         let mut cursor = None;
         let mut marked = false;
@@ -56,6 +68,44 @@ impl Menu {
         // 2つ以上当てはまるなら、どちらを指すか決められない。
         found.next().is_none().then_some(first)
     }
+}
+
+/// Kiro の承認。選択肢に番号がなく、番号キーも効かない。何を許すかの行と、選択肢の行に分ける。
+pub fn kiro_panel(rows: &[String]) -> Option<(&[String], &[String])> {
+    let rows = kiro_box(rows, "↵ to select")?;
+    let (title, rows) = rows.split_first()?;
+    if !title.trim_end().ends_with("requires approval") {
+        return None;
+    }
+    // 許す内容に選択肢と同じ文が含まれていても、本物はいちばん下にある。
+    let first = rows.iter().rposition(|row| unmarked(row) == "Allow once")?;
+    let count = rows[first..]
+        .iter()
+        .position(|row| row.trim().is_empty() || row.trim_start().starts_with('─'))
+        .unwrap_or(rows.len() - first);
+    let options = &rows[first..first + count];
+    let is_whole = options.iter().any(|row| is_marked(row))
+        && options.iter().any(|row| unmarked(row) == "Deny once");
+    is_whole.then_some((&rows[..first], options))
+}
+
+/// Kiro が尋ねる欄の中身。中の行は必ず字下げされるので、行頭からの罫線はコマンドなどでは偽れない。
+pub fn kiro_box<'a>(rows: &'a [String], footer: &str) -> Option<&'a [String]> {
+    let end = rows.iter().rposition(|row| row.starts_with('─'))?;
+    let mut below = rows[end + 1..].iter().filter(|row| !row.trim().is_empty());
+    if !below.next()?.contains(footer) || below.next().is_some() {
+        return None;
+    }
+    let start = rows[..end].iter().rposition(|row| row.starts_with('─'))?;
+    Some(&rows[start + 1..end])
+}
+
+fn is_marked(row: &str) -> bool {
+    row.trim_start().starts_with('❯')
+}
+
+fn unmarked(row: &str) -> &str {
+    row.trim_start().trim_start_matches('❯').trim()
 }
 
 /// 入力欄や過去の発言は行頭から始まる。それより下だけが、いま出ている選択肢になりうる。

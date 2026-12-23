@@ -158,13 +158,42 @@ fn antigravity(event: &Value) -> Option<Signal> {
 
 fn kiro(event: &Value) -> Option<Signal> {
     Some(match text(event, "hook_event_name").as_str() {
-        "PermissionRequest" => Signal::Waits {
-            summary: ask(event).summary,
-        },
-        "PostToolUse" => Signal::Resumed,
-        "SessionStart" | "UserPromptSubmit" | "Stop" => return claude(event),
+        "PermissionRequest" => Signal::MayAsk(kiro_ask(event)),
+        "PreToolUse" => Signal::MayAsk(ask(event)),
+        "PostToolUse" => Signal::ToolRan { key: key(event) },
+        // 最初の指示より後に届くので、始まりとみなすと作業中の表示が消える。
+        "SessionStart" => Signal::Resumed,
+        "Stop"
+            if event["running_jobs"]
+                .as_array()
+                .is_some_and(|jobs| !jobs.is_empty()) =>
+        {
+            return None;
+        }
+        "UserPromptSubmit" | "Stop" => return claude(event),
         _ => return None,
     })
+}
+
+/// 画面に出る対象で見分け、書き込む内容などは本文で見せる。
+fn kiro_ask(event: &Value) -> Ask {
+    let mut ask = ask(event);
+    let permission = &event["permission"];
+    let tool = text(permission, "capability");
+    let command = text(permission, "resource");
+    if !command.is_empty() {
+        let is_command = tool == "shell";
+        if !is_command {
+            let input = serde_json::to_string_pretty(&event["tool_input"]).unwrap_or_default();
+            ask.summary.clone_from(&command);
+            ask.body = markdown(fenced(&input.replace("\\n", "\n")));
+        }
+        ask.detail = ItemDetail::Approval {
+            tool: if is_command { "Bash".into() } else { tool },
+            command,
+        };
+    }
+    ask
 }
 
 fn codex(event: &Value) -> Option<Signal> {
@@ -321,6 +350,8 @@ fn key(event: &Value) -> String {
     if let Some(input) = input.as_object_mut() {
         input.remove("answers");
         input.remove("annotations");
+        // Kiro は、後の知らせにだけ空の指定を足す。
+        input.retain(|_, value| !value.is_null());
     }
     format!("{} {input}", text(event, "tool_name"))
 }

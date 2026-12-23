@@ -290,7 +290,8 @@ impl Service {
                 self.tracker.refresh(&seen.rows);
                 if by_screen {
                     let dialog = drive::read_dialog(cli, &seen.rows);
-                    if choosing && dialog.is_none() && self.tracker.expects() {
+                    if (choosing || cli == Cli::Kiro) && dialog.is_none() && self.tracker.expects()
+                    {
                         let since = *unread_since.get_or_insert_with(Instant::now);
                         if !told && since.elapsed() >= UNREAD_FOR {
                             told = true;

@@ -127,17 +127,23 @@ fn kiro(command: &str) -> Value {
     let hooks: Vec<Value> = [
         "SessionStart",
         "UserPromptSubmit",
+        "PreToolUse",
         "PermissionRequest",
         "PostToolUse",
         "Stop",
     ]
     .iter()
     .map(|trigger| {
-        json!({
+        let mut hook = json!({
             "name": format!("Perch {trigger}"),
             "trigger": trigger,
             "action": { "type": "command", "command": command },
-        })
+        });
+        // 質問だけを知らせてもらう。
+        if *trigger == "PreToolUse" {
+            hook["matcher"] = json!("^user_input$");
+        }
+        hook
     })
     .collect();
     json!({ "version": "v1", "hooks": hooks })

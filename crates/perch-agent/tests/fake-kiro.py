@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Kiro CLI V3 の代役。Hook の形式は公式資料どおりだが、画面は仮のもの。
-入力欄に permit / trusted を送ると、承認を待つ場面と、自動で認められる場面になる。"""
+"""Kiro CLI 3.14.0 の Hook と画面を、実物から写し取った代役。音は鳴らさない。
+入力欄に permit / write / ask / trusted を送ると、その場面になる。"""
 
 import json
 import os
+import re
 import subprocess
 import sys
 import termios
@@ -18,7 +19,7 @@ assert config["version"] == "v1"
 def hook(trigger, **fields):
     data = json.dumps({"hook_event_name": trigger, "session_id": "a", **fields})
     for entry in config["hooks"]:
-        if entry["trigger"] == trigger:
+        if entry["trigger"] == trigger and re.search(entry.get("matcher", ""), fields.get("tool_name", "")):
             assert entry["name"] and entry["action"]["type"] == "command"
             done = subprocess.run(entry["action"]["command"], shell=True, input=data.encode(), stdout=subprocess.PIPE)
             # 出力は会話に混ざりうるので、何も出してはいけない。
@@ -30,30 +31,98 @@ def show(*lines):
     sys.stdout.flush()
 
 
-def wait():
+def key():
+    data = os.read(0, 1024).decode()
+    if data.startswith("\x1b[200~"):
+        while not data.endswith("\x1b[201~"):
+            data += os.read(0, 1024).decode()
+        return data[6:-6]
+    return data
+
+
+def move(value, at, count):
+    return (at + {"\x1b[A": -1, "\x1b[B": 1, "\x1bOA": -1, "\x1bOB": 1}.get(value, 0)) % count
+
+
+def marked(names, at):
+    return [(" ❯ " if at == i else "   ") + name for i, name in enumerate(names)]
+
+
+def approve(title, about, above, below=()):
+    """番号キーは効かない。断っても止まらず、作業を続ける。"""
+    names = ["Allow once", "Deny once", "Create allow rule to approve future similar actions", "Create deny rule to block future similar actions"]
+    at = 0
+    while True:
+        show("  1. 前の会話の箇条書き", "  2. その続き", *above, "", "─" * 60, f" {title} requires approval", f" {about}", "", *marked(names, at), *below, "─" * 60, " esc to close · ↑↓ to navigate · ↵ to select · Tab to edit")
+        value = key()
+        if value == "\r":
+            return ["今回だけ許可", "拒否", "ずっと許可", "ずっと拒否"][at]
+        if value == "\x1b":
+            return "取り消し"
+        at = move(value, at, len(names))
+
+
+def ask(question, options):
+    at, text = 0, ""
+    while True:
+        names = [f"{i + 1}. {one['title']}{' (recommended)' if one.get('recommended') else ''}\r\n      {one['description']}\r\n" for i, one in enumerate(options)]
+        show("─" * 60, " Question", f" {question.replace('**', '')}", "", *marked([*names, text or "Type a different answer…"], at), "─" * 60, "   esc to cancel · ↑↓ to navigate · ↵ to submit")
+        value = key()
+        if value == "\r" and (at < len(options) or text):
+            return options[at]["title"] if at < len(options) else text
+        if value.startswith("\x1b"):
+            at = move(value, at, len(options) + 1)
+        elif at == len(options) and value.isprintable():
+            text += value
+
+
+def compose(said):
     text = ""
-    while not text.endswith("\r"):
-        text += os.read(0, 1024).decode()
-    return text[:-1]
+    while True:
+        show(f"  {said}", "Default · qwen3-coder-next", f"›  {text or 'ask a question or describe a task ↵'}")
+        value = key()
+        if value == "\r" and text:
+            return text
+        text += value.removesuffix("\r")
+        if value.endswith("\r") and text:
+            return text
 
 
 before = termios.tcgetattr(0)
 tty.setraw(0)
+sys.stdout.write("\x1b[?2004h")
 try:
-    hook("SessionStart")
-    show("はじめまして")
+    said, started = "はじめまして", False
     while True:
-        prompt = wait()
+        prompt = compose(said)
         hook("UserPromptSubmit", prompt=prompt)
-        tool = {"tool_name": "shell", "tool_input": {"command": "npm test"}}
-        hook("PermissionRequest", **tool)
-        if prompt == "permit":
-            show("Allow shell?", "npm test", "> Yes")
-            wait()
-        else:
-            time.sleep(0.2)
-        hook("PostToolUse", **tool)
-        show("終わりました: " + prompt)
-        hook("Stop")
+        if not started:
+            hook("SessionStart")
+            started = True
+        said = prompt
+        if prompt in ("permit", "trusted"):
+            command = "npm run deploy -- --target production --region ap-northeast-1"
+            tool = {"tool_name": "execute_bash", "tool_input": {"command": command, "description": "配る"}}
+            hook("PermissionRequest", **tool, permission={"capability": "shell", "resource": command, "command": command})
+            if prompt == "permit":
+                said = approve("配る", f"shell → {command}", [f"↓ Shell {command}", "    └ waiting for your approval"])
+            else:
+                time.sleep(0.2)
+            tool["tool_input"].update(cwd=None, timeout=None)
+            hook("PostToolUse", **tool)
+        elif prompt == "write":
+            tool = {"tool_name": "fs_write", "tool_input": {"path": "/work/memo.txt", "text": "一行目\n二行目"}}
+            hook("PermissionRequest", **tool, permission={"capability": "fs_write", "resource": "memo.txt"})
+            said = approve("Write File", "fs_write → memo.txt", ["↓ Write /work/memo.txt", "    added 2 lines in memo.txt"], [" " + "─" * 58, "   Allow once and enable Approve for me"])
+            hook("PostToolUse", **tool)
+        elif prompt == "ask":
+            tool = {"tool_name": "user_input", "tool_input": {"question": "**どちらの色にしますか？**", "options": [{"title": "青", "description": "海の色", "recommended": True}, {"title": "緑", "description": "森の色"}]}}
+            hook("PreToolUse", **tool)
+            said = ask(**tool["tool_input"])
+            hook("PostToolUse", **tool)
+        said = "終わりました: " + said
+        show(said)
+        hook("Stop", running_jobs=[])
 finally:
+    sys.stdout.write("\x1b[?2004l")
     termios.tcsetattr(0, termios.TCSANOW, before)

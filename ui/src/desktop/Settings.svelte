@@ -16,7 +16,7 @@
   let opened = $state('');
   const callers = [
     ['antigravity', 'Antigravity', 'コマンドの承認は、登録しなくても届きます。ファイルなどの承認にも気づくには、~/.gemini/antigravity-cli/settings.json で "notifications": true にして、音を鳴らす必要があります。'],
-    ['kiro', 'Kiro', '承認待ちが届くのは、Kiro CLI 3.4.0 以降です。'],
+    ['kiro', 'Kiro', 'Kiro CLI 3.4.0 以降が対象です。登録しないと、完了は届きません。'],
   ] as const;
 
   const dark = matchMedia('(prefers-color-scheme: dark)');
@@ -117,7 +117,7 @@
           <div class="row caller">
             <div>
               {label}
-              <span class="soft">{on ? '質問と完了を知らせます' : '音で呼ばれた時だけ気づきます'}</span>
+              <span class="soft">{on ? '質問と完了を知らせます' : '画面と音から分かる分だけ知らせます'}</span>
             </div>
             {#if on}
               <button class="link" disabled={busy !== ''} onclick={() => setHooks(name, cli, false)}>登録を取り消す</button>
