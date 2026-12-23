@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use perch_proto::{Body, Cli, ItemDetail, Question, QuestionOption};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 #[derive(Debug, PartialEq)]
 pub enum Signal {
@@ -184,9 +184,11 @@ fn kiro_ask(event: &Value) -> Ask {
     if !command.is_empty() {
         let is_command = tool == "shell";
         if !is_command {
-            let input = serde_json::to_string_pretty(&event["tool_input"]).unwrap_or_default();
             ask.summary.clone_from(&command);
-            ask.body = markdown(fenced(&input.replace("\\n", "\n")));
+        }
+        // 見出しと違うものが実行されるなら、隠さず本文で見せる。
+        if text(&event["tool_input"], "command") != command {
+            ask.body = event["tool_input"].as_object().cloned().and_then(parts);
         }
         ask.detail = ItemDetail::Approval {
             tool: if is_command { "Bash".into() } else { tool },
@@ -303,11 +305,16 @@ fn rest(tool: &str, input: &Value, subject: &str) -> Option<Body> {
         .iter()
         .find(|field| left.get(**field).is_some_and(|value| value == subject))?;
     left.remove(*shown);
+    parts(left)
+}
+
+fn parts(mut left: Map<String, Value>) -> Option<Body> {
     let mut parts = Vec::new();
     for (field, title) in [
         ("old_string", "変更前"),
         ("new_string", "変更後"),
         ("content", "書き込む内容"),
+        ("text", "書き込む内容"),
         ("new_source", "書き込む内容"),
     ] {
         if let Some(Value::String(text)) = left.get(field) {

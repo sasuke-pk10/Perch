@@ -73,10 +73,13 @@ impl Menu {
 /// Kiro の承認。選択肢に番号がなく、番号キーも効かない。何を許すかの行と、選択肢の行に分ける。
 pub fn kiro_panel(rows: &[String]) -> Option<(&[String], &[String])> {
     let rows = kiro_box(rows, "↵ to select")?;
-    let (title, rows) = rows.split_first()?;
-    if !title.trim_end().ends_with("requires approval") {
-        return None;
-    }
+    // 見出しはエージェントが書いた説明を含み、長いと折り返される。
+    let mut title = String::new();
+    let end = rows.iter().position(|row| {
+        title = format!("{title} {}", row.trim());
+        title.ends_with(" requires approval")
+    })?;
+    let rows = &rows[end + 1..];
     // 許す内容に選択肢と同じ文が含まれていても、本物はいちばん下にある。
     let first = rows.iter().rposition(|row| unmarked(row) == "Allow once")?;
     let count = rows[first..]
@@ -92,12 +95,25 @@ pub fn kiro_panel(rows: &[String]) -> Option<(&[String], &[String])> {
 /// Kiro が尋ねる欄の中身。中の行は必ず字下げされるので、行頭からの罫線はコマンドなどでは偽れない。
 pub fn kiro_box<'a>(rows: &'a [String], footer: &str) -> Option<&'a [String]> {
     let end = rows.iter().rposition(|row| row.starts_with('─'))?;
-    let mut below = rows[end + 1..].iter().filter(|row| !row.trim().is_empty());
-    if !below.next()?.contains(footer) || below.next().is_some() {
+    let below = &rows[end + 1..];
+    let is_inside = |row: &String| row.trim().is_empty() || row.starts_with(' ');
+    if !squeeze(&below.concat()).contains(&squeeze(footer)) || !below.iter().all(is_inside) {
         return None;
     }
     let start = rows[..end].iter().rposition(|row| row.starts_with('─'))?;
     Some(&rows[start + 1..end])
+}
+
+/// Kiro が答えを待っているか。中身を読めない形でも分かる。
+pub fn kiro_asks(rows: &[String]) -> bool {
+    ["↵ to select", "↵ to submit"]
+        .iter()
+        .any(|footer| kiro_box(rows, footer).is_some())
+}
+
+/// この画面に文章や Enter を送ると、何かを選んでしまうか。
+pub fn is_asking(rows: &[String]) -> bool {
+    Menu::read(rows).is_some() || kiro_asks(rows)
 }
 
 fn is_marked(row: &str) -> bool {

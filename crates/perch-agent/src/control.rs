@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     drive::{self, Console},
     inject::{self, Step},
-    menu::Menu,
+    menu::{is_asking, kiro_asks},
     relay::{Inbox, Injection, Outcome},
     screen::{Screen, Snapshot},
     session::Tracker,
@@ -285,13 +285,14 @@ impl Service {
                 self.tracker.wait_until_needed();
             }
             if let Some(seen) = self.screen.snapshot() {
-                let choosing = Menu::read(&seen.rows).is_some();
+                let choosing = is_asking(&seen.rows);
                 self.choosing.store(choosing, Ordering::Relaxed);
                 self.tracker.refresh(&seen.rows);
                 if by_screen {
                     let dialog = drive::read_dialog(cli, &seen.rows);
-                    if (choosing || cli == Cli::Kiro) && dialog.is_none() && self.tracker.expects()
-                    {
+                    // Kiro は音を鳴らさないので、予告がなくても画面で気づく。
+                    let is_waiting = choosing && self.tracker.expects() || kiro_asks(&seen.rows);
+                    if is_waiting && dialog.is_none() {
                         let since = *unread_since.get_or_insert_with(Instant::now);
                         if !told && since.elapsed() >= UNREAD_FOR {
                             told = true;

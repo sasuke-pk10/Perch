@@ -14,7 +14,7 @@ use crate::{
     control::{Refusal, Reply},
     dialog::{self, Dialog},
     inject::{self, Step},
-    menu::{Menu, region, squeeze},
+    menu::{Menu, is_asking, kiro_asks, region, squeeze},
     screen::Snapshot,
     session::is_same_screen,
     signal::first_line,
@@ -120,8 +120,10 @@ pub fn is_shown(cli: Cli, item: &Item, rows: &[String]) -> bool {
         ItemDetail::Approval { tool, command } => {
             approve_once(cli, &menu).is_some()
                 && if reads_screen(cli) {
-                    read_dialog(cli, rows)
-                        .is_some_and(|dialog| is_same_approval(&item.detail, &dialog.detail))
+                    read_dialog(cli, rows).is_some_and(|dialog| {
+                        is_same_approval(cli, &item.detail, &dialog.detail)
+                            && is_same_sight(item.body.as_ref(), dialog.body.as_ref())
+                    })
                 } else {
                     shows_approval(rows, tool, command)
                 }
@@ -310,11 +312,11 @@ impl Hand<'_> {
     ) -> Pressed {
         let menu = self.shown(cli, item)?;
         if !approve && reads_screen(cli) {
-            return self.stopping_refusal(cli, &menu, feedback);
+            return self.stopping_refusal(cli, item, &menu, feedback);
         }
         if approve {
             return match approve_once(cli, &menu) {
-                Some(position) => self.choose(cli, position),
+                Some(position) => self.choose(cli, item, position),
                 None => self.give_up(),
             };
         }
@@ -339,8 +341,15 @@ impl Hand<'_> {
         self.fill(position, feedback)
     }
 
-    /// 拒否すると CLI が止まって入力を待つので、理由は次の指示として送る。
-    fn stopping_refusal(&mut self, cli: Cli, menu: &Menu, feedback: Option<&str>) -> Pressed {
+    /// 理由は次の指示として送る。Codex と Antigravity は拒否すると止まって入力を待つが、
+    /// Kiro は作業を続け、すぐに次の承認を出すことがある。
+    fn stopping_refusal(
+        &mut self,
+        cli: Cli,
+        item: &Item,
+        menu: &Menu,
+        feedback: Option<&str>,
+    ) -> Pressed {
         let is_no = match cli {
             Cli::Antigravity => dialog::is_antigravity_no,
             Cli::Kiro => |label: &str| label == "Deny once",
@@ -349,25 +358,30 @@ impl Hand<'_> {
         let Some(position) = menu.position(is_no) else {
             return self.give_up();
         };
-        self.choose(cli, position)?;
+        self.choose(cli, item, position)?;
         let Some(feedback) = feedback.filter(|text| !text.trim().is_empty()) else {
             return Ok(());
         };
-        self.wait_for(|seen| Menu::read(&seen.rows).is_none())?;
-        self.text(feedback, true)
+        self.wait_for(|seen| !is_asking(&seen.rows))?;
+        self.text(feedback, cli != Cli::Kiro)
     }
 
-    fn choose(&mut self, cli: Cli, position: usize) -> Pressed {
+    fn choose(&mut self, cli: Cli, item: &Item, position: usize) -> Pressed {
         if cli != Cli::Kiro {
             return self.digit(position);
         }
-        self.move_to(position, |menu| menu.cursor)?;
+        let at = |rows: &[String], menu: &Menu| menu.cursor.filter(|_| is_shown(cli, item, rows));
+        self.move_to(position, at)?;
         self.press(b"\r")
     }
 
-    /// 番号キーの効かない選択肢で、印を動かす。
-    fn move_to(&mut self, position: usize, at: impl Fn(&Menu) -> Option<usize>) -> Pressed {
-        let from = self.expect(|_, menu| at(menu))?;
+    /// 番号キーの効かない選択肢で、印を動かす。`at` は、同じ問いが出ている時だけ印の位置を返す。
+    fn move_to(
+        &mut self,
+        position: usize,
+        at: impl Fn(&[String], &Menu) -> Option<usize>,
+    ) -> Pressed {
+        let from = self.expect(&at)?;
         let arrow: &[u8] = if from < position {
             b"\x1b[B"
         } else {
@@ -376,14 +390,16 @@ impl Hand<'_> {
         for _ in 0..from.abs_diff(position) {
             self.press(arrow)?;
         }
-        self.expect(|_, menu| (at(menu) == Some(position)).then_some(()))
+        self.expect(|rows, menu| (at(rows, menu) == Some(position)).then_some(()))
     }
 
-    /// 自由記述の行には番号がなく、印がそこにある時は選択肢の外と読める。
     fn kiro_question(&mut self, question: &Question, selection: &Selection) -> Pressed {
-        self.expect(|rows, menu| shows_question(rows, menu, question).then_some(()))?;
         let own = question.options.len();
-        let at = |menu: &Menu| Some(menu.cursor.unwrap_or(own));
+        // 自由記述の行には番号がなく、印がそこにある時は選択肢の外と読める。
+        let at = |rows: &[String], menu: &Menu| {
+            (kiro_asks(rows) && shows_question(rows, menu, question))
+                .then(|| menu.cursor.unwrap_or(own))
+        };
         let text = selection
             .text
             .as_deref()
@@ -393,11 +409,16 @@ impl Hand<'_> {
                 self.move_to(own, at)?;
                 self.paste(text, false)?;
                 self.wait_for(|seen| is_typed(seen, text))?;
+                self.enter_while(|seen| {
+                    Menu::read(&seen.rows).and_then(|menu| at(&seen.rows, &menu)) == Some(own)
+                })
             }
-            (None, [index]) if (*index as usize) < own => self.move_to(*index as usize, at)?,
-            _ => return self.give_up(),
+            (None, [index]) if (*index as usize) < own => {
+                self.move_to(*index as usize, at)?;
+                self.press(b"\r")
+            }
+            _ => self.give_up(),
         }
-        self.enter()
     }
 
     /// Codex の自由記述は、選択肢に添えるメモとして書く。
@@ -478,7 +499,7 @@ impl Hand<'_> {
             return self.give_up();
         };
         // 選択肢が出ている時に文章を送ると、別の質問に答えてしまう。
-        if text.trim().is_empty() || Menu::read(&seen.rows).is_some() {
+        if text.trim().is_empty() || is_asking(&seen.rows) {
             return self.give_up();
         }
         self.paste(text, true)?;
@@ -486,14 +507,15 @@ impl Hand<'_> {
         let already = times_typed(&seen, text);
         let typed = self.wait_for(|seen| times_typed(seen, text) > already);
         // 文字の入らない画面で Enter だけが効くと、選ばれている許可を認めてしまう。
+        let is_free = |seen: &Snapshot| !is_asking(&seen.rows);
         if known {
-            return self.enter();
+            return self.enter_while(is_free);
         }
         typed?;
         let Some(written) = self.console.look() else {
             return self.give_up();
         };
-        self.enter()?;
+        self.enter_while(is_free)?;
         self.wait_for(|now| !is_same_screen(&now.rows, &written.rows))
     }
 
@@ -560,6 +582,15 @@ impl Hand<'_> {
 
     fn enter(&mut self) -> Pressed {
         self.write(inject::enter(), false)
+    }
+
+    /// 本文との間を空けた後、押す直前の画面を見てから Enter を送る。
+    fn enter_while(&mut self, wanted: impl Fn(&Snapshot) -> bool) -> Pressed {
+        thread::sleep(inject::BEFORE_ENTER);
+        if !self.console.look().is_some_and(|seen| wanted(&seen)) {
+            return self.give_up();
+        }
+        self.press(b"\r")
     }
 
     fn digit(&mut self, position: usize) -> Pressed {
@@ -731,15 +762,34 @@ fn pack(text: &str) -> String {
 }
 
 /// 画面から読んだ承認が、Hook で全文の分かっている承認と同じか。画面では終わりが省かれる。
-pub fn is_same_approval(full: &ItemDetail, seen: &ItemDetail) -> bool {
-    let (ItemDetail::Approval { command, .. }, ItemDetail::Approval { command: shown, .. }) =
-        (full, seen)
+pub fn is_same_approval(cli: Cli, full: &ItemDetail, seen: &ItemDetail) -> bool {
+    let (
+        ItemDetail::Approval { command, tool },
+        ItemDetail::Approval {
+            command: shown,
+            tool: used,
+        },
+    ) = (full, seen)
     else {
         return false;
     };
+    // Kiro の画面では省かれない。同じファイルでも、読むのと書くのは別の承認。
+    if cli == Cli::Kiro {
+        return tool == used && pack(command) == pack(shown);
+    }
     let (command, shown) = (pack(command), pack(shown));
     let shown = shown.trim_end_matches('…');
     command == shown || (shown.chars().count() >= ENOUGH && command.starts_with(shown))
+}
+
+/// 対象の名前だけでは分からない変更の中身が、見せたものと同じか。
+fn is_same_sight(one: Option<&Body>, other: Option<&Body>) -> bool {
+    match (one, other) {
+        (Some(Body::Screen { rows }), Some(Body::Screen { rows: now })) => {
+            is_same_screen(rows, now)
+        }
+        _ => true,
+    }
 }
 
 /// `item` のコマンドが `other` を丸ごと含み、画面の両方に当てはまって見えるだけか。

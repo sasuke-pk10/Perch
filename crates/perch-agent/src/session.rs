@@ -371,11 +371,18 @@ impl Tracker {
         let Some(dialog) = dialog.filter(|_| again && !known) else {
             return;
         };
-        let expected = state
-            .expected
-            .iter()
-            .position(|ask| drive::is_same_approval(&ask.detail, &dialog.detail))
-            .map(|at| state.expected.remove(at));
+        let Some(cli) = state.session.as_ref().map(|session| session.cli) else {
+            return;
+        };
+        let same: Vec<usize> = (0..state.expected.len())
+            .filter(|at| drive::is_same_approval(cli, &state.expected[*at].detail, &dialog.detail))
+            .collect();
+        // 同じ対象の予告が重なると、どちらの中身か分からないので、画面の写しを見せる。
+        let is_unclear = dialog.body.is_some() && same.len() > 1;
+        let expected = same
+            .first()
+            .filter(|_| !is_unclear)
+            .map(|at| state.expected.remove(*at));
         // 画面では長いコマンドが省かれるので、全文は Hook のものを使う。
         let mut summary = dialog.summary;
         let (detail, body, key) = match expected {

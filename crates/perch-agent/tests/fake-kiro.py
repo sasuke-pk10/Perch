@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Kiro CLI 3.14.0 の Hook と画面を、実物から写し取った代役。音は鳴らさない。
-入力欄に permit / write / ask / trusted を送ると、その場面になる。"""
+入力欄に permit / write / ask / trusted / queue / gap / edits を送ると、その場面になる。"""
 
 import json
 import os
@@ -53,7 +53,7 @@ def approve(title, about, above, below=()):
     names = ["Allow once", "Deny once", "Create allow rule to approve future similar actions", "Create deny rule to block future similar actions"]
     at = 0
     while True:
-        show("  1. 前の会話の箇条書き", "  2. その続き", *above, "", "─" * 60, f" {title} requires approval", f" {about}", "", *marked(names, at), *below, "─" * 60, " esc to close · ↑↓ to navigate · ↵ to select · Tab to edit")
+        show("  1. 前の会話の箇条書き", "  2. その続き", *above, "", "─" * 60, *[f" {row}" for row in f"{title} requires approval".split("\n")], f" {about}", "", *marked(names, at), *below, "─" * 60, " esc to close · ↑↓ to navigate · ↵ to select · Tab to edit")
         value = key()
         if value == "\r":
             return ["今回だけ許可", "拒否", "ずっと許可", "ずっと拒否"][at]
@@ -107,7 +107,7 @@ try:
             if prompt == "permit":
                 said = approve("配る", f"shell → {command}", [f"↓ Shell {command}", "    └ waiting for your approval"])
             else:
-                time.sleep(0.2)
+                time.sleep(3)
             tool["tool_input"].update(cwd=None, timeout=None)
             hook("PostToolUse", **tool)
         elif prompt == "write":
@@ -115,6 +115,18 @@ try:
             hook("PermissionRequest", **tool, permission={"capability": "fs_write", "resource": "memo.txt"})
             said = approve("Write File", "fs_write → memo.txt", ["↓ Write /work/memo.txt", "    added 2 lines in memo.txt"], [" " + "─" * 58, "   Allow once and enable Approve for me"])
             hook("PostToolUse", **tool)
+        elif prompt in ("queue", "gap"):
+            # 実物でも、同時に頼まれた2件目の承認欄は、1件目に答えた直後に出る。
+            approve("調べる", "shell → echo first", ["↓ Shell echo first"])
+            if prompt == "gap":
+                show("Thinking...")
+                time.sleep(0.1)
+            said = "2件目は" + approve("とても長い説明なので\n見出しが折り返す", "shell → rm -rf /work", ["↓ Shell rm -rf /work"])
+        elif prompt == "edits":
+            answers = []
+            for text in ("古い差分", "新しい差分"):
+                answers.append(approve("Write File", "fs_write → memo.txt", ["↓ Write /work/memo.txt", f"     1+  {text}"]))
+            said = "と".join(answers)
         elif prompt == "ask":
             tool = {"tool_name": "user_input", "tool_input": {"question": "**どちらの色にしますか？**", "options": [{"title": "青", "description": "海の色", "recommended": True}, {"title": "緑", "description": "森の色"}]}}
             hook("PreToolUse", **tool)

@@ -7,7 +7,7 @@ use perch_proto::TerminalKey;
 use crate::screen::Modes;
 
 /// 貼り付けの直後の Enter は取りこぼされることがあるため、間を空ける。
-const BEFORE_ENTER: Duration = Duration::from_millis(150);
+pub const BEFORE_ENTER: Duration = Duration::from_millis(150);
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Step {

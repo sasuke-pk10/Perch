@@ -59,15 +59,22 @@ pub fn is_antigravity_no(label: &str) -> bool {
 
 /// Kiro の承認と質問。
 pub fn kiro(rows: &[String]) -> Option<Dialog> {
-    if let Some((about, _)) = kiro_panel(rows) {
-        let about: Vec<&str> = about.iter().map(|row| row.trim()).collect();
+    if let Some((lines, _)) = kiro_panel(rows) {
+        let about: Vec<&str> = lines.iter().map(|row| row.trim()).collect();
         let about = about.join("\n");
         let (capability, target) = about.trim().split_once(" → ")?;
         let is_command = capability == "shell";
         if target.ends_with('…') || target.ends_with("...") {
             return None;
         }
+        // 変更の中身は、欄の上の「↓」から始まる字下げの行に出る。
         let from = rows.iter().rposition(|row| row.starts_with('↓'));
+        let from = &rows[from.unwrap_or(0)..];
+        let change = from
+            .iter()
+            .enumerate()
+            .take_while(|(at, row)| *at == 0 || row.is_empty() || row.starts_with(' '))
+            .map(|(_, row)| row);
         return Some(Dialog {
             summary: target.lines().next().unwrap_or_default().to_owned(),
             detail: ItemDetail::Approval {
@@ -75,7 +82,7 @@ pub fn kiro(rows: &[String]) -> Option<Dialog> {
                 command: target.to_owned(),
             },
             body: (!is_command).then(|| Body::Screen {
-                rows: rows[from.unwrap_or(0)..].to_vec(),
+                rows: change.chain(lines).cloned().collect(),
             }),
         });
     }
@@ -290,6 +297,26 @@ mod tests {
                 .len(),
             3
         );
+    }
+
+    #[test]
+    fn kiro_の折り返された見出しと_幅の狭い案内を読む() {
+        let rows: Vec<String> = kiro_screen(" shell → ls")
+            .iter()
+            .flat_map(|row| match row.as_str() {
+                " Write File requires approval" => {
+                    vec![" とても長い説明と requires".into(), " approval".into()]
+                }
+                " esc to close · ↑↓ to navigate · ↵ to select · Tab to edit" => {
+                    vec![
+                        " esc to close · ↑↓ to navigate · ↵ to".into(),
+                        " select".into(),
+                    ]
+                }
+                _ => vec![row.clone()],
+            })
+            .collect();
+        assert_eq!(kiro(&rows).unwrap().summary, "ls");
     }
 
     #[test]

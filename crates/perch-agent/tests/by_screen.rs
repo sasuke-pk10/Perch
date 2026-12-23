@@ -360,3 +360,52 @@ fn kiro_が自動で認めたものは知らせず_完了だけを知らせる()
     terminal.type_in("trusted\r");
     assert_eq!(screen.item().detail, ItemDetail::Done);
 }
+
+#[test]
+fn kiro_を理由つきで拒否した直後に次の承認が出ても_勝手に許可しない() {
+    for scene in ["queue", "gap"] {
+        let home = Home::new("kiro", scene);
+        let (terminal, mut screen) = home.start();
+        terminal.type_in(&format!("{scene}\r"));
+        let first = next_open(&screen);
+        let refuse = |feedback: Option<&str>| Answer::Decision {
+            approve: false,
+            feedback: feedback.map(str::to_owned),
+        };
+        screen.send(&first, refuse(Some("やめて")));
+        let second = next_open(&screen);
+        let outcome = screen.wait(|message| match message {
+            AgentMessage::Delivery { outcome, .. } => Some(outcome),
+            _ => None,
+        });
+        assert_eq!(outcome, DeliveryOutcome::Unconfirmed);
+        let ItemDetail::Approval { command, .. } = &second.detail else {
+            panic!("{second:?}");
+        };
+        assert_eq!(command, "rm -rf /work");
+        assert_eq!(
+            screen.reply(&second, refuse(None)),
+            DeliveryOutcome::Delivered
+        );
+        terminal.wait_for("終わりました: 2件目は拒否");
+    }
+}
+
+#[test]
+fn kiro_の同じファイルへの次の編集を_前の差分を見せたまま許可しない() {
+    let home = Home::new("kiro", "edits");
+    let (terminal, mut screen) = home.start();
+    let yes = || Answer::Decision {
+        approve: true,
+        feedback: None,
+    };
+    terminal.type_in("edits\r");
+    let old = next_open(&screen);
+    assert!(format!("{:?}", old.body).contains("古い差分"));
+    terminal.type_in("\r");
+    let new = next_open(&screen);
+    assert!(format!("{:?}", new.body).contains("新しい差分"));
+    assert_ne!(screen.reply(&old, yes()), DeliveryOutcome::Delivered);
+    assert_eq!(screen.reply(&new, yes()), DeliveryOutcome::Delivered);
+    terminal.wait_for("終わりました: 今回だけ許可と今回だけ許可");
+}
