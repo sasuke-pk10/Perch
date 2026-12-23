@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Claude Code 2.1.357 の画面・キー操作・Hook を写し取った代役。
 実物にログインできない GitHub Actions で、検知から返答までを確かめるために使う。
-入力欄に ask / pair / multi / bash / edit / twin / plan / error のどれかを送ると、その場面になる。"""
+入力欄に ask / pair / multi / bash / edit / twin / plan / error のどれかを送ると、その場面になる。
+起動の引数に scene:<名前> を渡すと、~/scenes.json に書いた場面から始まる（Store の画像用）。"""
 
 import json
 import os
@@ -169,10 +170,12 @@ def stop(message):
     return message
 
 
-def turn(prompt):
+def turn(prompt, scene={}):
     hook("UserPromptSubmit", prompt=prompt)
+    if "done" in scene:
+        return stop(scene["done"])
     if prompt in ("ask", "pair", "multi"):
-        questions = {
+        questions = scene.get("ask") or {
             "ask": [question("果物", "好きな果物は？", ["りんご", "ぶどう"])],
             "pair": [question("反映先", "反映先は？", ["開発", "検証", "本番"], True), question("移行", "移行方法は？", ["変換", "一括"])],
             "multi": [question("反映先", "反映先は？", ["開発", "検証", "本番"], True)],
@@ -215,7 +218,7 @@ def turn(prompt):
                 hook("PostToolUse", **tool)
         return stop("終わり")
     if prompt == "plan":
-        plan = "# 手順\n\n1. 直す\n2. 確かめる"
+        plan = scene.get("plan", "# 手順\n\n1. 直す\n2. 確かめる")
         hook("PermissionRequest", tool_name="ExitPlanMode", tool_input={"plan": plan})
         head = ["   Here is Claude's plan:", "   1. 直す", "   2. 確かめる", "   Would you like to proceed?"]
         choice, why = menu(head, ["Yes, and use auto mode", "Yes, manually approve edits", "Tell Claude what to change"])
@@ -235,6 +238,10 @@ def main():
     try:
         hook("SessionStart", source="startup")
         said, text = "はじめまして", ""
+        if sys.argv[-1].startswith("scene:"):
+            with open(os.path.expanduser("~/scenes.json"), encoding="utf-8") as scenes:
+                scene = json.load(scenes)[sys.argv[-1][6:]]
+            said = turn(next(iter(scene)), scene)
         while True:
             draw([f"⏺ {said}", "─" * 40, "❯ " + text.replace("\n", "\r\n  "), "─" * 40, "  ? for shortcuts"])
             value = key()

@@ -33,6 +33,7 @@ pub const SOCKET: &str = "PERCH_SOCKET";
 /// 起動時に Hook を渡して動くことを確かめた、最も古い版。
 const CODEX_WITH_HOOKS: (u32, u32) = (0, 163);
 const DRAWN_WITHIN: Duration = Duration::from_millis(700);
+const RESUMES_WITHIN: Duration = Duration::from_millis(1000);
 const VERSION_WITHIN: Duration = Duration::from_secs(2);
 
 pub fn run(command: &[OsString]) -> ExitCode {
@@ -202,11 +203,9 @@ fn hear(tracker: &Tracker, screen: &Screen, notices: &Receiver<Notice>) {
             Signal::Waits { summary } => Some(summary.clone()),
             _ => None,
         };
-        let is_silent = match &signal {
-            Signal::Finished { message } => message.trim().is_empty(),
-            Signal::Paused | Signal::HelperStopped { .. } => true,
-            _ => false,
-        };
+        let is_silent =
+            matches!(&signal, Signal::Finished { message } if message.trim().is_empty());
+        let may_end = matches!(&signal, Signal::Paused | Signal::HelperStopped { .. });
         let added = tracker.apply(signal);
         if let Some(summary) = waits {
             let (tracker, screen, before) = (tracker.clone(), screen.clone(), tracker.heard());
@@ -215,6 +214,17 @@ fn hear(tracker: &Tracker, screen: &Screen, notices: &Receiver<Notice>) {
                 thread::sleep(DRAWN_WITHIN);
                 if let Some(seen) = screen.snapshot() {
                     tracker.call(before, &summary, seen.rows);
+                }
+            });
+        }
+        if may_end {
+            let (tracker, screen, before) = (tracker.clone(), screen.clone(), tracker.heard());
+            let _ = thread::Builder::new().spawn(move || {
+                // 手伝いの結果を受けて、メインがすぐ続きを始めることがある。
+                thread::sleep(RESUMES_WITHIN);
+                let ended = tracker.finish_paused(before);
+                if let Some((item, seen)) = ended.zip(screen.snapshot()) {
+                    tracker.set_body(&item, Body::Screen { rows: seen.rows });
                 }
             });
         }

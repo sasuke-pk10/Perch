@@ -123,6 +123,14 @@ jobs:
         with:
           name: shots
           path: shots
+      - run: python tests/windows/store.py perch/Perch.exe crates/perch-agent/tests/fake-claude.py store
+        env:
+          PYTHONUTF8: 1
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: store
+          path: store
 
   # 使い捨ての証明書で署名し、この CI の中だけで導入して確かめる。配布には使わない。
   msix:

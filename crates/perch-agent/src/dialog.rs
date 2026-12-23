@@ -111,11 +111,15 @@ pub fn helper(cli: Cli, rows: &[String]) -> Option<Dialog> {
 }
 
 /// メインが、手伝いのエージェントを待っているだけの画面か。Antigravity はこの時にも音を鳴らす。
-pub fn is_awaiting_helper(rows: &[String]) -> bool {
-    !is_asking(rows)
-        && rows
-            .iter()
-            .any(|row| row.trim_start().starts_with("● Agent("))
+/// 一覧は設定で隠せるので、手を止めたという知らせ（`paused`）があればそれも使う。
+pub fn is_awaiting_helper(rows: &[String], paused: bool) -> bool {
+    let agents = || {
+        rows.iter()
+            .filter(|row| row.trim_start().starts_with("● Agent("))
+    };
+    let is_blocked = agents().any(|row| row.contains(" Blocked"))
+        || rows.iter().any(|row| row.contains("ctrl+k approve"));
+    !is_asking(rows) && !is_blocked && (paused || agents().next().is_some())
 }
 
 /// Kiro の承認と質問。

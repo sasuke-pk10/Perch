@@ -325,7 +325,7 @@ impl Service {
             thread::sleep(REASON_WITHIN);
             while rings.try_recv().is_ok() {}
             if let Some(seen) = self.screen.snapshot()
-                && !dialog::is_awaiting_helper(&seen.rows)
+                && !dialog::is_awaiting_helper(&seen.rows, self.tracker.is_paused())
             {
                 self.tracker.call(before, "", seen.rows);
             }

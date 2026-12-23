@@ -136,29 +136,37 @@ impl Tracker {
 
     /// 新しく積んだ項目の ID を返す。
     pub fn apply(&self, signal: Signal) -> Option<String> {
+        self.change(&mut self.lock(), signal)
+    }
+
+    /// 手を止めたまま、手伝いも残っていなければ、メインの完了とみなす。
+    pub fn finish_paused(&self, before: u64) -> Option<String> {
         let mut state = self.lock();
+        let is_over = state.paused && state.helpers.is_empty() && state.heard == before;
+        let message = String::new();
+        is_over
+            .then(|| self.change(&mut state, Signal::Finished { message }))
+            .flatten()
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.lock().paused
+    }
+
+    fn change(&self, state: &mut State, signal: Signal) -> Option<String> {
         state.show();
         // 手伝いの動きは、メインの知らせとして数えない。
-        let signal = match signal {
+        match &signal {
             Signal::HelperStarted { id } => {
-                state.helpers.insert(id);
+                state.helpers.insert(id.clone());
                 return None;
             }
             Signal::HelperStopped { id } => {
-                state.helpers.remove(&id);
-                // 最後の返事の後に手伝いが片付くと、メインの完了はもう届かない。
-                if !state.paused || !state.helpers.is_empty() {
-                    return None;
-                }
-                Signal::Finished {
-                    message: String::new(),
-                }
+                state.helpers.remove(id);
+                return None;
             }
-            Signal::Paused if state.helpers.is_empty() => Signal::Finished {
-                message: String::new(),
-            },
-            signal => signal,
-        };
+            _ => {}
+        }
         state.paused = signal == Signal::Paused;
         let mut added = None;
         state.heard += 1;
@@ -171,11 +179,17 @@ impl Tracker {
                 state.set_activity(SessionActivity::Idle);
             }
             Signal::Prompted => {
-                state.expected.clear();
+                state.expected.retain(|ask| ask.by_helper);
                 state.left.clear();
                 state.prompts += 1;
-                state.settle(|_| true);
-                state.set_activity(SessionActivity::Working);
+                // 手伝いの承認待ちは、メインに入力しても残る。画面から消えた時に片付ける。
+                state.settle(|kept| kept.item.replyable);
+                state.work_on();
+            }
+            Signal::Reported => {
+                // ほかの手伝いが、まだ承認を待っていることがある。
+                state.settle(|kept| !is_dialog(&kept.item));
+                state.work_on();
             }
             Signal::Asked(ask) => {
                 let Ask {
@@ -199,7 +213,7 @@ impl Tracker {
                 state.stop_waiting();
             }
             Signal::Finished { message } => {
-                state.expected.clear();
+                state.expected.retain(|ask| ask.by_helper);
                 state.settle(|_| true);
                 let left = std::mem::take(&mut state.left);
                 if left.is_empty() {
@@ -591,6 +605,18 @@ impl State {
         id
     }
 
+    fn work_on(&mut self) {
+        let is_waiting = self
+            .items
+            .iter()
+            .any(|kept| !kept.settled && is_dialog(&kept.item));
+        self.set_activity(if is_waiting {
+            SessionActivity::Waiting
+        } else {
+            SessionActivity::Working
+        });
+    }
+
     /// 答えが要らなくなった項目を片付ける。返答の書き込み中なら、その結果に任せる。
     fn settle(&mut self, mut which: impl FnMut(&Tracked) -> bool) {
         let mut resolved = Vec::new();
@@ -757,6 +783,18 @@ mod tests {
         assert_eq!(seen(&tracker), [("a".into(), true), ("a".into(), false)]);
         assert_eq!(activity(&tracker), SessionActivity::Waiting);
         tracker.apply(Signal::ToolRan { key: "a".into() });
+        assert_eq!(activity(&tracker), SessionActivity::Working);
+    }
+
+    #[test]
+    fn ほかの手伝いの結果が届いても_承認待ちは残す() {
+        let tracker = tracker();
+        tracker.apply(ask("a"));
+        tracker.apply(Signal::Reported);
+        assert_eq!(seen(&tracker), [("a".into(), false)]);
+        assert_eq!(activity(&tracker), SessionActivity::Waiting);
+        tracker.apply(Signal::ToolRan { key: "a".into() });
+        tracker.apply(Signal::Reported);
         assert_eq!(activity(&tracker), SessionActivity::Working);
     }
 

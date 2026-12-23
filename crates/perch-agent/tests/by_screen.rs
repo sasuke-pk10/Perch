@@ -464,3 +464,18 @@ fn antigravity_の裏にコマンドが残っていても_メインの完了を�
     terminal.type_in("server\r");
     assert_eq!(screen.item().detail, ItemDetail::Done);
 }
+
+#[test]
+fn antigravity_の手伝いが_再開しても裏にコマンドを残しても_完了は終わった時に1度だけ知らせる() {
+    for (scene, last) in [("again", "終わりました"), ("leave", "任せました")] {
+        let home = Home::new("antigravity", scene);
+        home.hooks("add");
+        let (terminal, screen) = home.start();
+        terminal.type_in(&format!("{scene}\r"));
+        let rows = screen.wait(|message| match message {
+            AgentMessage::ItemChanged { item } if item.detail == ItemDetail::Done => item.body,
+            _ => None,
+        });
+        assert!(format!("{rows:?}").contains(last), "{scene}: {rows:?}");
+    }
+}

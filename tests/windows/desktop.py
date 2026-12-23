@@ -456,21 +456,22 @@ def main(perch):
         return f"{time.time() - started:.0f}秒"
 
 
-OUT.mkdir(parents=True, exist_ok=True)
-# 画面を読むための口は、この CI の中だけでポリシーを使って開ける。環境変数の指定は効かない。
-subprocess.run(["reg", "add", r"HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments",
-                "/v", "Perch.exe", "/t", "REG_SZ", "/d", "--remote-debugging-port=9222", "/f"], check=True)
-with sync_playwright() as playwright:
-    perch = Perch(playwright)
-    try:
-        main(perch)
-    except Exception as error:
-        results.append((False, "途中で止まった"))
-        print(f"途中で止まった: {error}\n{traceback.format_exc()}", flush=True)
-        shot("途中で止まった")
-    perch.kill()
+if __name__ == "__main__":
+    OUT.mkdir(parents=True, exist_ok=True)
+    # 画面を読むための口は、この CI の中だけでポリシーを使って開ける。環境変数の指定は効かない。
+    subprocess.run(["reg", "add", r"HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments",
+                    "/v", "Perch.exe", "/t", "REG_SZ", "/d", "--remote-debugging-port=9222", "/f"], check=True)
+    with sync_playwright() as playwright:
+        perch = Perch(playwright)
+        try:
+            main(perch)
+        except Exception as error:
+            results.append((False, "途中で止まった"))
+            print(f"途中で止まった: {error}\n{traceback.format_exc()}", flush=True)
+            shot("途中で止まった")
+        perch.kill()
 
-failed = [name for passed, name in results if not passed]
-print(f"{len(results)}件中 {len(results) - len(failed)}件合格")
-(OUT / "結果.json").write_text(json.dumps(results, ensure_ascii=False, indent=1), encoding="utf-8")
-sys.exit(1 if failed else 0)
+    failed = [name for passed, name in results if not passed]
+    print(f"{len(results)}件中 {len(results) - len(failed)}件合格")
+    (OUT / "結果.json").write_text(json.dumps(results, ensure_ascii=False, indent=1), encoding="utf-8")
+    sys.exit(1 if failed else 0)

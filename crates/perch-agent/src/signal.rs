@@ -11,6 +11,8 @@ pub enum Signal {
     Started,
     /// CLI が利用者の入力を受け取り、動き始めた。
     Prompted,
+    /// 手伝いの結果を受けて、メインが自分で続きを始めた。
+    Reported,
     Asked(Ask),
     /// 質問が出るかもしれない。自動で審査される時もあるので、画面に出るまで知らせない。
     MayAsk(Ask),
@@ -111,6 +113,7 @@ fn claude(event: &Value) -> Option<Signal> {
         // 会話を縮めた時にも届くが、作業は続いている。
         "SessionStart" if event["source"] == "compact" => return None,
         "SessionStart" => Signal::Started,
+        "UserPromptSubmit" if is_report(&text(event, "prompt")) => Signal::Reported,
         "UserPromptSubmit" => Signal::Prompted,
         "PermissionRequest" => Signal::Asked(ask(event)),
         "PostToolUse" | "PostToolUseFailure" => Signal::ToolRan { key: key(event) },
@@ -132,8 +135,10 @@ fn antigravity(event: &Value) -> Option<Signal> {
     let id = text(event, "conversationId");
     if !root.is_empty() && root != id {
         return match text(event, "hookEventName").as_str() {
-            "SessionStart" => Some(Signal::HelperStarted { id }),
-            "Stop" if event["fullyIdle"] != false => Some(Signal::HelperStopped { id }),
+            // 一度終わった手伝いに続きを頼むと、始まりの知らせなしで動き出す。
+            "SessionStart" | "PreInvocation" => Some(Signal::HelperStarted { id }),
+            // 裏にコマンドを残していても、手伝い自身は手を止めている。
+            "Stop" => Some(Signal::HelperStopped { id }),
             _ => None,
         };
     }
@@ -190,6 +195,13 @@ fn kiro(event: &Value) -> Option<Signal> {
     })
 }
 
+/// 利用者の入力ではなく、裏の仕事が終わったことを CLI が自分で伝えたものか。
+fn is_report(prompt: &str) -> bool {
+    ["<task-notification>", "[JOB NOTIFICATION]"]
+        .iter()
+        .any(|head| prompt.trim_start().starts_with(head))
+}
+
 /// 手伝いの結果を受けて、この後メインが自分で続けるか。
 /// 開発サーバーのように、裏で動き続けるだけのコマンドは待たない。
 fn awaits_helper(tasks: &Value, kind: &str) -> bool {
@@ -231,7 +243,10 @@ fn kiro_ask(event: &Value) -> Ask {
 fn codex(event: &Value) -> Option<Signal> {
     Some(match text(event, "hook_event_name").as_str() {
         "PermissionRequest" => Signal::MayAsk(ask(event)),
-        "PostToolUse" if event["tool_name"] == "request_user_input_async" => {
+        "PostToolUse"
+            if event["tool_name"] == "request_user_input_async"
+                && text(event, "agent_id").is_empty() =>
+        {
             Signal::Left(ask(event))
         }
         "SessionStart" | "UserPromptSubmit" | "PostToolUse" | "Stop" => return claude(event),
@@ -576,6 +591,21 @@ mod tests {
         let job = json!([{ "job_id": "sess_8cac", "kind": "subagent" }]);
         assert_eq!(read(Cli::Kiro, &stop("running_jobs", job)), None);
         assert_eq!(read(Cli::Kiro, &stop("running_jobs", json!([]))), done);
+    }
+
+    #[test]
+    fn 手伝いの結果を_利用者の入力と区別する() {
+        let prompted = |cli, prompt| {
+            read(
+                cli,
+                &json!({ "hook_event_name": "UserPromptSubmit", "prompt": prompt }),
+            )
+        };
+        let report = "<task-notification>\n<task-id>a4ae</task-id>";
+        assert_eq!(prompted(Cli::Claude, report), Some(Signal::Reported));
+        let report = "[JOB NOTIFICATION]\n\nA background job you started has ended";
+        assert_eq!(prompted(Cli::Kiro, report), Some(Signal::Reported));
+        assert_eq!(prompted(Cli::Claude, "直して"), Some(Signal::Prompted));
     }
 
     #[test]

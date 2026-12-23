@@ -184,6 +184,25 @@ try:
                 hook("Stop", terminationReason="NO_TOOL_CALL", fullyIdle=True, **child)
                 continue
             hook("Stop", terminationReason="NO_TOOL_CALL", fullyIdle=True, **child)
+        elif prompt in ("again", "leave"):
+            child = {"conversationId": "child"}
+            hook("SessionStart", **child)
+            if prompt == "leave":
+                # 手伝いが開発サーバーを裏に残して終わる。
+                hook("Stop", terminationReason="NO_TOOL_CALL", fullyIdle=False, **child)
+                hook("Stop", terminationReason="NO_TOOL_CALL", fullyIdle=False)
+                show("  任せました", "─" * 40, "> Auto mode")
+                continue
+            # 一度終わった手伝いに、メインが追加で頼む。始まりの知らせは届かない。
+            hook("Stop", terminationReason="NO_TOOL_CALL", fullyIdle=False)
+            hook("Stop", terminationReason="NO_TOOL_CALL", fullyIdle=True, **child)
+            time.sleep(0.3)
+            hook("PreInvocation", invocationNum=0)
+            hook("PreInvocation", invocationNum=0, **child)
+            hook("Stop", terminationReason="NO_TOOL_CALL", fullyIdle=False)
+            time.sleep(2.5)
+            hook("Stop", terminationReason="NO_TOOL_CALL", fullyIdle=True, **child)
+            hook("PreInvocation", invocationNum=0)
         elif prompt == "title":
             sys.stdout.write("\x1b]0;busy\x07")
         show("終わりました: " + prompt, "", "> Auto mode")
