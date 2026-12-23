@@ -1,0 +1,37 @@
+# 一時的なもの。ビルド済みの exe で、通しテストだけを回す。
+name: quick
+on:
+  push:
+    branches: [quick]
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: quick
+  cancel-in-progress: true
+jobs:
+  desktop:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: Perch-windows-x64
+          path: perch
+          run-id: 51306456168
+          github-token: ${{ github.token }}
+      - uses: Vampire/setup-wsl@v7
+        with:
+          distribution: Ubuntu-24.04
+          wsl-version: 2
+      - run: pip install playwright pillow
+      - run: python tests/windows/desktop.py perch/Perch.exe crates/perch-agent/tests/fake-claude.py shots
+        env:
+          PYTHONUTF8: 1
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: shots
+          path: shots
+

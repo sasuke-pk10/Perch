@@ -164,7 +164,7 @@ Peek の操作は、×（および Esc）で一覧へ戻る、ターミナルの
 - 自動起動はレジストリの Run キーでなく、MSIX の起動タスクで実現する。
 - 更新は Store に任せ、独自の更新機能は作らない。
 - WSL 側に置くものは1か所にまとめ、アプリ内の「WSL から取り除く」でシェル設定と Hook も含めて元に戻せるようにする。MSIX の削除だけでは WSL 側は消えないため。
-- Tauri の公式ツールが作るのは EXE と MSI だけなので、MSIX の梱包は GitHub Actions に自前で用意する。MSIX なら Store が署名するため、証明書の購入は不要。
+- Tauri の公式ツールが作るのは EXE と MSI だけなので、MSIX の梱包は自前のスクリプト（`packaging/msix/build.py`）で用意する。作成とアップロードは Mac で行い、GitHub Actions は exe のビルドと導入の確認だけを受け持つ。手順は `packaging/README.md`。MSIX なら Store が署名するため、証明書の購入は不要。
 
 ## 9. ロードマップ
 

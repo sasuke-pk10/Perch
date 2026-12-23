@@ -282,6 +282,9 @@ def main(perch):
         assert x < tray.left and tray.top < y < tray.bottom, f"帯 {x},{y} 通知領域 {tray.left},{tray.top}"
         return f"起動から {time.time() - started:.1f}秒以内"
 
+    if not results[-1][0]:
+        raise AssertionError("CLI とつながらないので、続きは確かめられない")
+
     @check("質問が届くと帯が伸びて知らせ、作業中の窓からフォーカスを奪わない")
     def _():
         away()
@@ -392,10 +395,15 @@ def main(perch):
 
     @check("すべての CLI が終わると、WSL は自分で止まる")
     def _():
-        terminal_process.kill()
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(terminal_process.pid)], capture_output=True)
         started = time.time()
         until(lambda: perch.overlay.locator(".band .seat").count() == 0, "鳥が残っている")
-        until(lambda: not running(), "WSL が動き続けている", 150)
+        try:
+            until(lambda: not running(), "WSL が動き続けている", 150)
+        except AssertionError:
+            print(wsl("ps -eo pid,ppid,etime,args"), flush=True)
+            print(subprocess.run(["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter \"Name='wsl.exe'\" | % { \"$($_.ProcessId) $($_.ParentProcessId) $($_.CommandLine)\" }"], capture_output=True, encoding="utf-8").stdout, flush=True)
+            raise
         return f"{time.time() - started:.0f}秒"
 
 

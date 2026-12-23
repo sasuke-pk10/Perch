@@ -1,0 +1,2 @@
+# WSL でも動かすので、Windows で取り出しても改行を変えない。
+* text=auto eol=lf
