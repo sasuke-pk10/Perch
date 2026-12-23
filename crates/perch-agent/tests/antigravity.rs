@@ -105,9 +105,11 @@ fn 登録していなくても_音で呼ばれたら入力待ちとして知ら�
         AgentMessage::Delivery { outcome, .. } => Some(outcome),
         _ => None,
     });
-    // 受け取った証拠がないので、届いたとは言わない。
+    // 返した言葉は、もともと画面の質問文にもある。
+    // 文字が入らない画面で Enter だけを送ると、選ばれている「Yes」を認めてしまう。
     assert_eq!(outcome, DeliveryOutcome::Unconfirmed);
-    terminal.wait_for("終わりました: permit");
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(!terminal.text().contains("終わりました"));
 }
 
 #[test]

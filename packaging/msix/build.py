@@ -18,7 +18,7 @@ from PIL import Image
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 source, target = Path(sys.argv[1]), Path(sys.argv[2])
-version = re.search(r'^version = "(\d+\.\d+\.\d+)"', (ROOT / "app/Cargo.toml").read_text("utf-8"), re.M)[1]
+version = re.search(r'^version = "(\d+\.\d+\.\d+)"', (ROOT / "Cargo.toml").read_text("utf-8"), re.M)[1]
 values = {
     # 予約前の仮の値。このまま Store へは出せない。
     "name": os.environ.get("MSIX_NAME", "Perch.Preview"),

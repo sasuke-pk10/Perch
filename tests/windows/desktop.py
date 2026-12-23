@@ -168,9 +168,18 @@ class Perch:
     def start(self):
         self.process = subprocess.Popen([PERCH])
         self.browser = until(lambda: self.playwright.chromium.connect_over_cdp("http://127.0.0.1:9222"), "Perch の画面につながらない", 30)
+        self.pulse = self.browser.new_browser_cdp_session()
 
     def page(self, name):
-        return until(lambda: next((page for context in self.browser.contexts for page in context.pages if name in page.url), None), f"{name} がない")
+        def look():
+            # やり取りをしないと、後から開いた窓の知らせを受け取れない。
+            self.pulse.send("Browser.getVersion")
+            pages = [page for context in self.browser.contexts for page in context.pages]
+            found = next((page for page in pages if name in page.url), None)
+            assert found, [page.url for page in pages]
+            return found
+
+        return until(look, f"{name} がない")
 
     @property
     def overlay(self):

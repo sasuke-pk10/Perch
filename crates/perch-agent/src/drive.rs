@@ -53,9 +53,8 @@ pub fn answer(
         (ItemDetail::Plan, Answer::Decision { approve, feedback }) => {
             hand.plan(cli, item, *approve, feedback.as_deref())
         }
-        (ItemDetail::Done | ItemDetail::Error | ItemDetail::Waiting, Answer::Text { text }) => {
-            hand.text(text)
-        }
+        (ItemDetail::Done | ItemDetail::Error, Answer::Text { text }) => hand.text(text, true),
+        (ItemDetail::Waiting, Answer::Text { text }) => hand.text(text, false),
         _ => Err(DeliveryOutcome::NotWritten),
     }
 }
@@ -239,7 +238,7 @@ impl Hand<'_> {
             return Ok(());
         };
         self.wait_for(|seen| Menu::read(&seen.rows).is_none())?;
-        self.text(feedback)
+        self.text(feedback, true)
     }
 
     /// Codex の自由記述は、選択肢に添えるメモとして書く。
@@ -306,7 +305,8 @@ impl Hand<'_> {
         }
     }
 
-    fn text(&mut self, text: &str) -> Pressed {
+    /// `known` は、入力欄が出ていると分かっている時に true。
+    fn text(&mut self, text: &str, known: bool) -> Pressed {
         let Some(seen) = self.console.look() else {
             return self.give_up();
         };
@@ -316,14 +316,11 @@ impl Hand<'_> {
         }
         self.paste(text, true)?;
         // CLI が忙しいと本文と Enter がまとまって届き、送信にならない。
-        let until = Instant::now() + SCREEN_WITHIN;
-        while Instant::now() < until
-            && !self
-                .console
-                .look()
-                .is_some_and(|seen| is_typed(&seen, text))
-        {
-            thread::sleep(LOOK_EVERY);
+        let already = times_typed(&seen, text);
+        let typed = self.wait_for(|seen| times_typed(seen, text) > already);
+        // 文字の入らない画面で Enter だけが効くと、選ばれている許可を認めてしまう。
+        if !known {
+            typed?;
         }
         self.enter()
     }
@@ -477,8 +474,13 @@ fn landmark(tool: &str, command: &str) -> String {
 }
 
 fn is_typed(seen: &Snapshot, text: &str) -> bool {
+    times_typed(seen, text) > 0
+}
+
+/// 書いた文の終わりが、画面にいくつ見えるか。
+fn times_typed(seen: &Snapshot, text: &str) -> usize {
     let screen = squeeze(&seen.rows.concat());
     let text: Vec<char> = squeeze(text).chars().collect();
     let end: String = text[text.len().saturating_sub(8)..].iter().collect();
-    screen.contains(&end) || screen.contains("[Pastedtext")
+    screen.matches(&end).count() + screen.matches("[Pastedtext").count()
 }
