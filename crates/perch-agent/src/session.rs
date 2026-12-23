@@ -35,9 +35,18 @@ struct Tracked {
     /// Perch からの返答を書き込んでいる最中か。
     replying: bool,
     settled: bool,
+    /// 手伝いのエージェントが求めたものか。
+    by_helper: bool,
     seen: bool,
     missing_since: Option<Instant>,
     remove_at: Option<Instant>,
+}
+
+impl Tracked {
+    /// 画面に出ている手伝いの承認は、メインの入力や完了とは関わりなく、画面から消えるまで残る。
+    fn outlives_turn(&self) -> bool {
+        self.by_helper && self.seen
+    }
 }
 
 struct State {
@@ -179,11 +188,10 @@ impl Tracker {
                 state.set_activity(SessionActivity::Idle);
             }
             Signal::Prompted => {
-                state.expected.retain(|ask| ask.by_helper);
+                state.expected.clear();
                 state.left.clear();
                 state.prompts += 1;
-                // 手伝いの承認待ちは、メインに入力しても残る。画面から消えた時に片付ける。
-                state.settle(|kept| kept.item.replyable);
+                state.settle(|kept| !kept.outlives_turn());
                 state.work_on();
             }
             Signal::Reported => {
@@ -200,8 +208,8 @@ impl Tracker {
                     by_helper,
                     ..
                 } = ask;
-                let summary = named(by_helper, summary);
-                added = Some(state.add(&self.id, detail, summary, body, Some(key)));
+                let item = state.item(&self.id, detail, named(by_helper, summary), body);
+                added = Some(state.keep(item, Some(key), by_helper));
                 state.set_activity(SessionActivity::Waiting);
             }
             Signal::MayAsk(ask) => state.expected.push(ask),
@@ -213,8 +221,8 @@ impl Tracker {
                 state.stop_waiting();
             }
             Signal::Finished { message } => {
-                state.expected.retain(|ask| ask.by_helper);
-                state.settle(|_| true);
+                state.expected.clear();
+                state.settle(|kept| !kept.outlives_turn());
                 let left = std::mem::take(&mut state.left);
                 if left.is_empty() {
                     added =
@@ -458,6 +466,7 @@ impl Tracker {
                 ..item
             },
             key,
+            by_helper,
         );
         state.set_activity(SessionActivity::Waiting);
         self.shared.1.notify_all();
@@ -534,7 +543,7 @@ impl State {
         key: Option<String>,
     ) -> String {
         let item = self.item(session_id, detail, summary, body);
-        self.keep(item, key)
+        self.keep(item, key, false)
     }
 
     fn item(
@@ -559,7 +568,7 @@ impl State {
         }
     }
 
-    fn keep(&mut self, item: Item, key: Option<String>) -> String {
+    fn keep(&mut self, item: Item, key: Option<String>, by_helper: bool) -> String {
         let id = item.id.clone();
         self.tell(&AgentMessage::ItemChanged { item: item.clone() });
         self.items.push(Tracked {
@@ -569,6 +578,7 @@ impl State {
             added_at: Instant::now(),
             replying: false,
             settled: false,
+            by_helper,
             seen: false,
             missing_since: None,
             remove_at: None,
@@ -796,6 +806,54 @@ mod tests {
         tracker.apply(Signal::ToolRan { key: "a".into() });
         tracker.apply(Signal::Reported);
         assert_eq!(activity(&tracker), SessionActivity::Working);
+    }
+
+    #[test]
+    fn 画面に出た手伝いの承認だけが_メインの入力や完了の後も残る() {
+        let tracker = Tracker::new("s", Some(Cli::Codex), Path::new("/work"), true);
+        let detail = ItemDetail::Approval {
+            tool: "Bash".into(),
+            command: "npm install".into(),
+        };
+        let asked = |by_helper| {
+            Signal::MayAsk(Ask {
+                by_helper,
+                key: "a".into(),
+                detail: detail.clone(),
+                summary: "入れる".into(),
+                body: None,
+                transcript: None,
+            })
+        };
+        let show = || {
+            for _ in 0..2 {
+                let dialog = Dialog {
+                    detail: detail.clone(),
+                    summary: "入れる".into(),
+                    body: None,
+                    by_helper: false,
+                };
+                tracker.show_dialog(Some(dialog), |_| true);
+            }
+            tracker.look(Instant::now(), |_| true);
+        };
+        let done = || Signal::Finished {
+            message: "済".into(),
+        };
+        // 自動で断られ、画面に出なかった。
+        tracker.apply(asked(true));
+        tracker.apply(done());
+        tracker.apply(Signal::Prompted);
+        assert!(!tracker.expects());
+        tracker.apply(asked(false));
+        show();
+        assert_eq!(seen(&tracker), [("入れる".into(), false)]);
+
+        tracker.apply(Signal::Started);
+        tracker.apply(asked(true));
+        show();
+        tracker.apply(done());
+        assert!(seen(&tracker).contains(&("サブエージェント：入れる".into(), false)));
     }
 
     #[test]
