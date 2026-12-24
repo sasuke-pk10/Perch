@@ -142,7 +142,7 @@ Peek の操作は、×（および Esc）で一覧へ戻る、ターミナルの
 | CLI | 検知 | Hook の登録 |
 | --- | --- | --- |
 | Claude Code | `PermissionRequest`（質問・承認・計画確認）、`Stop` | 起動時に `--settings` で渡す。設定ファイルは変更しない |
-| Antigravity | `Stop`、`PreToolUse` の `ask_question`、BEL | 設定画面で変更内容を見せ、認めた時だけ `~/.gemini/config/hooks.json` へ追記する |
+| Antigravity | `Stop`、`PreToolUse` の `ask_question` と `schedule`（タイマー待ちを完了と取り違えないため）、BEL | 設定画面で変更内容を見せ、認めた時だけ `~/.gemini/config/hooks.json` へ追記する |
 | Codex | 画面の承認・質問、`PermissionRequest`、`Stop` | 起動時に `-c` で渡す（0.163 以降）。設定ファイルは変更しない。Codex の確認画面で利用者が認めるまで動かない |
 | Kiro | 画面の承認・質問、`PermissionRequest`、`PreToolUse` の `user_input`、`Stop`（V3 の 3.4.0 以降） | 設定画面で内容を見せ、認めた時だけ `~/.kiro/hooks/perch.json` を作る |
 

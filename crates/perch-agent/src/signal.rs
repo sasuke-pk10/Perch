@@ -37,6 +37,14 @@ pub enum Signal {
     HelperStopped {
         id: String,
     },
+    /// Antigravity が、自分で続きを始めるためのタイマーを仕掛けた。手伝いのものも含む。
+    TimerSet {
+        key: String,
+    },
+    /// タイマーが鳴ったか、取り消された。
+    TimerEnded {
+        key: String,
+    },
     /// 利用者を待っているが、答え方は画面を見ないと分からない。
     Waits {
         summary: String,
@@ -130,6 +138,17 @@ fn claude(event: &Value) -> Option<Signal> {
 }
 
 fn antigravity(event: &Value) -> Option<Signal> {
+    let call = &event["toolCall"];
+    if call["name"] == "schedule" {
+        // 繰り返しの予定は終わりがないので、待っているとはみなさない。
+        call["args"]["DurationSeconds"].as_f64()?;
+        let key = text(call, "id");
+        return match text(event, "hookEventName").as_str() {
+            "PreToolUse" => Some(Signal::TimerSet { key }),
+            "PostToolUse" => Some(Signal::TimerEnded { key }),
+            _ => None,
+        };
+    }
     // 手伝いの会話の動きは、利用者への知らせにしない。
     let root = text(event, "rootConversationId");
     let id = text(event, "conversationId");
@@ -145,7 +164,6 @@ fn antigravity(event: &Value) -> Option<Signal> {
     Some(match text(event, "hookEventName").as_str() {
         "SessionStart" => Signal::Started,
         "PreToolUse" => {
-            let call = &event["toolCall"];
             let questions = questions(&call["args"]["questions"]);
             if questions.is_empty() {
                 return Some(Signal::Waits {
@@ -162,7 +180,7 @@ fn antigravity(event: &Value) -> Option<Signal> {
             })
         }
         "PostToolUse" => Signal::ToolRan {
-            key: text(&event["toolCall"], "id"),
+            key: text(call, "id"),
         },
         "PreInvocation" if event["invocationNum"] == 0 => Signal::Prompted,
         "PreInvocation" => Signal::Resumed,
@@ -570,6 +588,27 @@ mod tests {
                 message: "上限".into()
             })
         );
+    }
+
+    #[test]
+    fn antigravity_の一度だけ鳴るタイマーを_手伝いのものも含めて待つ() {
+        let timer = |name: &str, args: Value| {
+            let event = json!({ "hookEventName": name, "conversationId": "a", "rootConversationId": "b",
+                "toolCall": { "id": "call_1", "name": "schedule", "args": args } });
+            read(Cli::Antigravity, &event)
+        };
+        let once = json!({ "DurationSeconds": 8, "Prompt": "続き" });
+        let key = || "call_1".to_owned();
+        assert_eq!(
+            timer("PreToolUse", once.clone()),
+            Some(Signal::TimerSet { key: key() })
+        );
+        assert_eq!(
+            timer("PostToolUse", once),
+            Some(Signal::TimerEnded { key: key() })
+        );
+        let repeated = json!({ "CronExpression": "0 9 * * *", "Prompt": "続き" });
+        assert_eq!(timer("PreToolUse", repeated), None);
     }
 
     #[test]

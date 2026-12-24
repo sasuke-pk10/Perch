@@ -205,7 +205,10 @@ fn hear(tracker: &Tracker, screen: &Screen, notices: &Receiver<Notice>) {
         };
         let is_silent =
             matches!(&signal, Signal::Finished { message } if message.trim().is_empty());
-        let may_end = matches!(&signal, Signal::Paused | Signal::HelperStopped { .. });
+        let may_end = matches!(
+            &signal,
+            Signal::Paused | Signal::HelperStopped { .. } | Signal::TimerEnded { .. }
+        );
         let added = tracker.apply(signal);
         if let Some(summary) = waits {
             let (tracker, screen, before) = (tracker.clone(), screen.clone(), tracker.heard());

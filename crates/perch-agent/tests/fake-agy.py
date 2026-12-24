@@ -5,6 +5,7 @@ permit / twice / numbers は、見覚えのない画面でも気づけること�
 
 import json
 import os
+import re
 import subprocess
 import sys
 import termios
@@ -20,6 +21,8 @@ def hook(event, **fields):
     data = json.dumps({"hookEventName": event, "conversationId": "a", "rootConversationId": "a", **fields})
     for group in groups:
         for entry in group.get(event, []):
+            if not re.fullmatch(entry.get("matcher") or ".*", fields.get("toolCall", {}).get("name", "")):
+                continue
             for run in entry.get("hooks", [entry]):
                 done = subprocess.run(run["command"], shell=True, input=data.encode(), stdout=subprocess.PIPE)
                 answer = json.loads(done.stdout)
@@ -204,6 +207,28 @@ try:
             time.sleep(2.5)
             hook("Stop", terminationReason="NO_TOOL_CALL", fullyIdle=True, **child)
             hook("PreInvocation", invocationNum=0)
+        elif prompt in ("timer", "nap"):
+            # タイマーを仕掛けた会話は手を止め、鳴ると自分で続きを始める。1.6.4 の実物の並び。
+            call = {"id": "call_timer", "name": "schedule", "args": {"DurationSeconds": 2, "Prompt": "続き"}}
+            who = {"conversationId": "child"} if prompt == "nap" else {}
+            if prompt == "nap":
+                hook("SessionStart", **who)
+                hook("Stop", terminationReason="NO_TOOL_CALL", fullyIdle=False)
+            hook("PreToolUse", toolCall=call, **who)
+            hook("PreInvocation", invocationNum=1, **who)
+            hook("Stop", terminationReason="NO_TOOL_CALL", fullyIdle=False, **who)
+            show("  待ちます", "─" * 40, "> Auto mode")
+            sys.stdout.write("\x07")
+            sys.stdout.flush()
+            time.sleep(2)
+            hook("PostToolUse", toolCall=call, result="", error="", **who)
+            hook("PreInvocation", invocationNum=0, **who)
+            if prompt == "timer":
+                prompt = ask([{"question": "次は？", "options": ["続ける", "やめる"], "is_multi_select": False}])
+            else:
+                time.sleep(1.5)
+                hook("Stop", terminationReason="NO_TOOL_CALL", fullyIdle=True, **who)
+                hook("PreInvocation", invocationNum=0)
         elif prompt == "title":
             sys.stdout.write("\x1b]0;busy\x07")
         show("終わりました: " + prompt, "", "> Auto mode")

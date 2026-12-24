@@ -9,7 +9,7 @@ name = "Perch"
 path = "src/main.rs"
 
 [build-dependencies]
-tauri-build = "2"
+tauri-build = { version = "2", features = [] }
 
 [dependencies]
 perch-platform = { path = "../crates/perch-platform" }

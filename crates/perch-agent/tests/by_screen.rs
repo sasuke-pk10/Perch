@@ -466,8 +466,32 @@ fn antigravity_の裏にコマンドが残っていても_メインの完了を�
 }
 
 #[test]
+fn antigravity_がタイマーを待つ間は_完了を知らせない() {
+    let home = Home::new("antigravity", "timer");
+    home.hooks("add");
+    let (terminal, mut screen) = home.start();
+    terminal.type_in("timer\r");
+    let item = screen.item();
+    assert_eq!(item.summary, "次は？");
+    let selections = vec![Selection {
+        option_indexes: vec![0],
+        text: None,
+    }];
+    screen.reply(&item, Answer::Selections { selections });
+    terminal.wait_for("終わりました: A1: 続ける");
+    screen.wait(|message| match message {
+        AgentMessage::ItemChanged { item } if item.detail == ItemDetail::Done => Some(()),
+        _ => None,
+    });
+}
+
+#[test]
 fn antigravity_の手伝いが_再開しても裏にコマンドを残しても_完了は終わった時に1度だけ知らせる() {
-    for (scene, last) in [("again", "終わりました"), ("leave", "任せました")] {
+    for (scene, last) in [
+        ("again", "終わりました"),
+        ("leave", "任せました"),
+        ("nap", "終わりました"),
+    ] {
         let home = Home::new("antigravity", scene);
         home.hooks("add");
         let (terminal, screen) = home.start();

@@ -63,6 +63,8 @@ struct State {
     glimpsed: Option<Dialog>,
     /// 動いている手伝いのエージェント。
     helpers: HashSet<String>,
+    /// まだ鳴っていないタイマー。鳴ると、仕掛けたエージェントが自分で続きを始める。
+    timers: HashSet<String>,
     /// メインは答え終え、手伝いが終わるのを待っている。
     paused: bool,
     prompts: u64,
@@ -104,6 +106,7 @@ impl Tracker {
                     left: Vec::new(),
                     glimpsed: None,
                     helpers: HashSet::new(),
+                    timers: HashSet::new(),
                     paused: false,
                     prompts: 0,
                     created: 0,
@@ -148,10 +151,13 @@ impl Tracker {
         self.change(&mut self.lock(), signal)
     }
 
-    /// 手を止めたまま、手伝いも残っていなければ、メインの完了とみなす。
+    /// 手を止めたまま、手伝いもタイマーも残っていなければ、メインの完了とみなす。
     pub fn finish_paused(&self, before: u64) -> Option<String> {
         let mut state = self.lock();
-        let is_over = state.paused && state.helpers.is_empty() && state.heard == before;
+        let is_over = state.paused
+            && state.helpers.is_empty()
+            && state.timers.is_empty()
+            && state.heard == before;
         let message = String::new();
         is_over
             .then(|| self.change(&mut state, Signal::Finished { message }))
@@ -164,7 +170,7 @@ impl Tracker {
 
     fn change(&self, state: &mut State, signal: Signal) -> Option<String> {
         state.show();
-        // 手伝いの動きは、メインの知らせとして数えない。
+        // 手伝いとタイマーの動きは、メインの知らせとして数えない。
         match &signal {
             Signal::HelperStarted { id } => {
                 state.helpers.insert(id.clone());
@@ -172,6 +178,14 @@ impl Tracker {
             }
             Signal::HelperStopped { id } => {
                 state.helpers.remove(id);
+                return None;
+            }
+            Signal::TimerSet { key } => {
+                state.timers.insert(key.clone());
+                return None;
+            }
+            Signal::TimerEnded { key } => {
+                state.timers.remove(key);
                 return None;
             }
             _ => {}
@@ -182,6 +196,7 @@ impl Tracker {
         match signal {
             Signal::Started => {
                 state.helpers.clear();
+                state.timers.clear();
                 state.expected.clear();
                 state.left.clear();
                 state.settle(|_| true);
@@ -246,7 +261,11 @@ impl Tracker {
             // 積むのは、画面を写し取った `call` に任せる。
             Signal::Waits { .. } => {}
             Signal::Resumed => state.stop_waiting(),
-            Signal::Paused | Signal::HelperStarted { .. } | Signal::HelperStopped { .. } => {}
+            Signal::Paused
+            | Signal::HelperStarted { .. }
+            | Signal::HelperStopped { .. }
+            | Signal::TimerSet { .. }
+            | Signal::TimerEnded { .. } => {}
             Signal::Interrupted => {
                 state.settle(|kept| is_dialog(&kept.item));
                 state.set_activity(SessionActivity::Idle);

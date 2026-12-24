@@ -113,12 +113,12 @@ fn path_of(cli: Cli, home: &Path) -> io::Result<PathBuf> {
 
 fn antigravity(command: &str) -> Value {
     let run = json!([{ "type": "command", "command": command, "timeout": 5 }]);
-    let asked = json!([{ "matcher": "ask_question", "hooks": run }]);
+    let used = json!([{ "matcher": "ask_question|schedule", "hooks": run }]);
     json!({
         "SessionStart": run,
         "PreInvocation": run,
-        "PreToolUse": asked,
-        "PostToolUse": asked,
+        "PreToolUse": used,
+        "PostToolUse": used,
         "Stop": run,
     })
 }
