@@ -140,20 +140,24 @@ impl Updates {
         if !begins {
             return;
         }
-        let _ = app.emit("updates", self.report());
+        self.show(app, Status::Checking);
         let found = store::find();
         let now = SystemTime::now();
-        let status = match &found {
-            Ok(Some(_)) => Status::Found { problem: None },
-            Ok(None) => Status::Latest,
-            Err(reason) => Status::Failed {
-                reason: reason.clone(),
-            },
-        };
-        self.with(|state| {
+        let status = self.with(|state| {
             state.checked_at = Some(now);
-            state.found = found.unwrap_or_default();
-            state.fetched = false;
+            match found {
+                Ok(update) => {
+                    state.found = update;
+                    state.fetched = false;
+                }
+                // 前に見つけた版は、確かめ直せなくても入れられる。
+                Err(_) if state.found.is_some() => {}
+                Err(reason) => return Status::Failed { reason },
+            }
+            match state.found {
+                Some(_) => Status::Found { problem: None },
+                None => Status::Latest,
+            }
         });
         // 見つけた版を入れる前に終了したら、次に起動した時にもう一度探す。
         if matches!(status, Status::Latest)

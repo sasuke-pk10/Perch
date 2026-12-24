@@ -337,14 +337,18 @@ fn main() {
                 .menu(&menu)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "settings" => later(app, |app| open_settings(app, "")),
-                    "update" => later(app, |app| {
-                        open_settings(app, "update");
-                        let updates = app.state::<Updates>();
-                        match app.get_webview_window(SETTINGS) {
-                            Some(window) if updates.is_found() => updates.install(app, &window),
-                            _ => updates.check(app),
-                        }
-                    }),
+                    "update" => {
+                        // 設定を開く間に自動の確認が終わっても、押した時に書いてあったことだけをする。
+                        let install = app.state::<Updates>().is_found();
+                        later(app, move |app| {
+                            open_settings(app, "update");
+                            let updates = app.state::<Updates>();
+                            match app.get_webview_window(SETTINGS) {
+                                Some(window) if install => updates.install(app, &window),
+                                _ => updates.check(app),
+                            }
+                        });
+                    }
                     "quit" => app.exit(0),
                     _ => {}
                 });

@@ -99,7 +99,7 @@
       case 'found':
         return '新しい版があります。';
       case 'installing':
-        return '新しい版を入れています。Perchlet は一度閉じて、開き直されます。戻らない時は、スタートメニューから開いてください。';
+        return '新しい版を入れています…';
       case 'installed':
         return '新しい版を入れました。次に起動した時から使えます。';
       case 'failed':
@@ -250,6 +250,7 @@
       {:else if update && update.state !== 'notFromStore'}
         <button class="act" disabled={update.state === 'checking' || update.state === 'installing'} onclick={app.checkUpdates}>更新を確認</button>
       {/if}
+      {#if update?.state === 'found'}<p class="need">押すと Perchlet は一度閉じて、開き直されます。戻らない時は、スタートメニューから開いてください。</p>{/if}
       {#if checkedAt}<p class="need">最後に確かめた時刻: {checkedAt}</p>{/if}
       {#if update?.state === 'found' && update.problem}<p class="note" role="alert">更新できませんでした。{update.problem}</p>{/if}
     </div>
@@ -266,7 +267,7 @@
           <option value="week">毎週</option>
         </select>
       </label>
-      <p class="need">新しい版があれば帯で知らせます。入れるのは、ここか右クリックのメニューの「更新して再起動」を押した時だけです。切っていても、Microsoft Store の自動更新で新しくなることがあります。</p>
+      <p class="need">新しい版があれば帯で知らせます。入れるのは、ここか右クリックのメニューの「更新して再起動」を押した時だけです。Store の自動更新を切っている時と、従量制の回線では、先に取らずに知らせます。切っていても、Microsoft Store の自動更新で新しくなることがあります。</p>
     </div>
   </section>
   {#if problem}<p class="note" role="alert">{problem}</p>{/if}

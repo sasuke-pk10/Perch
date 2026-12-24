@@ -338,9 +338,12 @@ def main(perch):
         shot("05-一覧")
         assert front()[0] == editor, front()
         click(*perch.spot(perch.overlay.get_by_role("button", name="ぶどう")))
+        until(lambda: perch.overlay.locator(".told").get_by_text("届きました").count(), "届いたと出ない")
+        time.sleep(0.9)
+        shot("06-返答後")
+        assert perch.overlay.locator(".told").get_by_text("ぶどう").count(), "何と答えたかを読む前に消えた"
         until(lambda: perch.overlay.get_by_text("回答: ぶどう").count(), "返答が届かない")
         assert front()[0] == editor, front()
-        shot("06-返答後")
 
     @check("入力欄に日本語を書いて返答でき、終わると作業中の窓へ戻る")
     def _():
@@ -475,12 +478,6 @@ def main(perch):
         activate(editor)
         away()
         until(lambda: perch.overlay.locator(".list").count() == 0, "一覧が閉じない")
-        perch.overlay.evaluate("""() => {
-            const dock = document.querySelector('.dock');
-            window.trail = [];
-            for (const type of ['pointerenter', 'pointerleave', 'pointermove', 'contextmenu'])
-                dock.addEventListener(type, () => window.trail.at(-1) === type || window.trail.push(type), true);
-        }""")
         click(*perch.spot(perch.overlay.locator(".band")), (0x0008, 0x0010))
         until(menu, "メニューが出ない", 5)
         time.sleep(0.3)
@@ -488,10 +485,7 @@ def main(perch):
         press(0x1B)
         until(lambda: not menu(), "メニューが閉じない", 3)
         until(lambda: front()[0] == editor, "作業中の窓へ戻らない", 3)
-        try:
-            perch.open_list()
-        finally:
-            print("カーソルの記録:", perch.overlay.evaluate("window.trail"), flush=True)
+        perch.open_list()
         away()
         until(lambda: perch.overlay.locator(".list").count() == 0, "一覧が閉じない")
         click(*perch.spot(perch.overlay.locator(".band")), (0x0008, 0x0010))
@@ -513,6 +507,57 @@ def main(perch):
         memory = lambda: sum(int(size) for size in subprocess.run(
             ["powershell", "-NoProfile", "-Command", "(Get-Process msedgewebview2).PrivateMemorySize64"],
             capture_output=True, encoding="utf-8").stdout.split()) / 1e6
+        # 調査用
+        perch.overlay.evaluate("""() => {
+            window.trail = [];
+            for (const type of ['pointerover', 'pointerout', 'pointermove', 'pointerdown', 'blur', 'focus'])
+                window.addEventListener(type, () => window.trail.at(-1) === type || window.trail.push(type), true);
+        }""")
+
+        class Gui(ctypes.Structure):
+            _fields_ = [("size", wintypes.DWORD), ("flags", wintypes.DWORD), *[(n, wintypes.HWND) for n in ("active", "focus", "capture", "menu", "move", "caret")], ("rect", wintypes.RECT)]
+
+        def named(window):
+            title, kind = ctypes.create_unicode_buffer(300), ctypes.create_unicode_buffer(300)
+            user32.GetWindowTextW(wintypes.HWND(window or 0), title, 300)
+            user32.GetClassNameW(wintypes.HWND(window or 0), kind, 300)
+            return window, title.value, kind.value
+
+        def why(label):
+            x, y = perch.spot(perch.overlay.locator(".band"))
+            gui = Gui(size=ctypes.sizeof(Gui))
+            band = under(x, y)
+            thread = user32.GetWindowThreadProcessId(wintypes.HWND(band), None)
+            user32.GetGUIThreadInfo(thread, ctypes.byref(gui))
+            at = wintypes.POINT()
+            user32.GetCursorPos(ctypes.byref(at))
+            print(f"調査 {label}: 一覧={perch.overlay.locator('.list').count()} 前面={front()} 帯の下={named(band)} カーソル={at.x},{at.y} 帯={x:.0f},{y:.0f}",
+                  f"flags={gui.flags} active={named(gui.active)} focus={named(gui.focus)} capture={named(gui.capture)} menu={named(gui.menu)}",
+                  f"style={user32.GetWindowLongPtrW(wintypes.HWND(band), -20) & 0xFFFFFFFF:x}", perch.overlay.evaluate("[window.trail.splice(0), document.hidden, document.hasFocus()]"), flush=True)
+
+        def hover(label):
+            away()
+            time.sleep(0.6)
+            why(f"{label}・外す")
+            move(*perch.spot(perch.overlay.locator(".band")))
+            time.sleep(1)
+            why(f"{label}・乗せる")
+            return perch.overlay.locator(".list").count() == 1
+
+        why("始め")
+        opened = [hover("1回目"), hover("2回目")]
+        activate(editor)
+        opened.append(hover("メモ帳を前に出した後"))
+        subprocess.Popen([PERCH])
+        until(lambda: window_titled("Perchlet の設定"), "設定が開かない")
+        time.sleep(1.5)
+        opened.append(hover("設定を開いたまま"))
+        user32.PostMessageW(window_titled("Perchlet の設定"), 0x0010, 0, 0)
+        until(lambda: not window_titled("Perchlet の設定"), "設定の窓が閉じない")
+        opened.append(hover("メニューを使わずに設定を閉じた後"))
+        activate(editor)
+        print("調査 開いたか:", opened, flush=True)
+
         # 前の確かめで溜まった完了を片付けて、呼んでいる鳥がいない状態から始める。
         perch.open_list()
         while perch.overlay.locator(".list article").count():
@@ -552,6 +597,7 @@ def main(perch):
         finally:
             second.kill()
         until(lambda: other.locator(".slot.hidden").count(), "タスクバーが消えても帯が残る", 5)
+        assert all(opened), f"カーソルを乗せても一覧が開かない時がある {opened}"
         return f"帯1つで増えたメモリー {added:.0f}MB"
 
     @check("すべての CLI が終わると、WSL は自分で止まる")

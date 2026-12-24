@@ -165,10 +165,7 @@
   }
   const writing = () => root.contains(document.activeElement) && document.activeElement instanceof HTMLTextAreaElement;
 
-  /** メニューが出ている間にカーソルが外れても、その知らせは届かず、次に乗せた時の知らせも来ない。 */
-  let lostTrack = false;
   function enter() {
-    lostTrack = false;
     clearTimeout(hoverTimer);
     if (!listOpen) hoverTimer = setTimeout(openList, OPEN_DELAY);
   }
@@ -181,7 +178,6 @@
   function openMenu() {
     clearTimeout(hoverTimer);
     if (listOpen && !writing()) closeList();
-    lostTrack = true;
     host.openMenu();
   }
   function clickBand() {
@@ -202,10 +198,10 @@
     const replyId = crypto.randomUUID();
     inbox = replySent(inbox, replyId, item.id, content);
     void link.send({ type: 'reply', replyId, itemId: item.id, answer: content });
-    // 項目が減って一覧が縮んでも、残りを続けて処理できるようにする。
-    if (pendingCount > 1) pinned = true;
-    if (content.type === 'key') return;
     const peeked = peekItem !== undefined;
+    // 答えると一覧が縮んでカーソルが外れる。残りを続けて処理でき、最後の1件でも何と答えたかを読めるようにする。
+    if (pendingCount > 1 || (!peeked && content.type !== 'key')) pinned = true;
+    if (content.type === 'key') return;
     peekItem = undefined;
     // カーソルは一覧の外にあるので、残りがなければここで閉じる。
     if (peeked && pendingCount <= 1) closeList();
@@ -263,7 +259,7 @@
     </div>
   {/if}
 
-  <div class="dock" onpointerenter={enter} onpointermove={() => lostTrack && enter()} onpointerleave={leave}>
+  <div class="dock" onpointerenter={enter} onpointerleave={leave}>
     {#if listOpen && !peekItem}
       <section class="list" aria-label="未処理の一覧" transition:unfurl={{ duration: 240 * speed }}>
         {#if inbox.connection === 'lost'}
