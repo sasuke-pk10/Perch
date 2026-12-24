@@ -514,8 +514,6 @@ def main(perch):
         shot("12-エクスプローラー再起動後")
         assert_band_on_top(perch)
 
-    study(perch, "エクスプローラーを再起動した後")
-
     @check("帯を右クリックするとメニューが出て、閉じると作業中の窓へ戻る。更新の確認は設定で開く")
     def _():
         menu = lambda: user32.FindWindowW("#32768", None)
@@ -545,8 +543,28 @@ def main(perch):
         shot("16-更新の確認")
         user32.PostMessageW(window_titled("Perchlet の設定"), 0x0010, 0, 0)
         until(lambda: not window_titled("Perchlet の設定"), "設定の窓が閉じない")
+        until(lambda: front()[0] == editor, "設定を閉じても、作業中の窓へ戻らない", 3)
 
-    study(perch, "右クリックと設定の後")
+    @check("調査")
+    def _():
+        away()
+        time.sleep(1)
+        study(perch, "右クリックと設定の後")
+        activate(under(*perch.spot(perch.overlay.locator(".band"))))
+        study(perch, "帯を無理に前面にした時")
+        activate(editor)
+        study(perch, "メモ帳を前に戻した後")
+        subprocess.Popen([PERCH])
+        until(lambda: front()[1] == "Perchlet の設定", "設定が前に出ない")
+        time.sleep(1)
+        user32.ShowWindow(window_titled("Perchlet の設定"), 6)
+        time.sleep(1)
+        print("調査 設定を最小化した後の前面:", front(), flush=True)
+        study(perch, "設定を最小化した後")
+        user32.PostMessageW(window_titled("Perchlet の設定"), 0x0010, 0, 0)
+        until(lambda: not window_titled("Perchlet の設定"), "設定の窓が閉じない")
+        print("調査 最小化した設定を閉じた後の前面:", front(), flush=True)
+        activate(editor)
 
     @check("ほかのモニターでは鳥が1羽眠り、質問が届くと知らせ、そこで答えるとメインからも消える")
     def _():

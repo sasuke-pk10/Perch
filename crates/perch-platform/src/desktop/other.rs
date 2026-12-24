@@ -27,6 +27,8 @@ pub fn raise(_window: Window) -> bool {
     false
 }
 
+pub fn give_way() {}
+
 pub fn find_window(_word: &str) -> Option<Window> {
     None
 }

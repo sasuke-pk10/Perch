@@ -27,10 +27,10 @@ use windows::{
             WindowsAndMessaging::{
                 BringWindowToTop, DispatchMessageW, EVENT_SYSTEM_FOREGROUND, EnumWindows,
                 FindWindowExW, FindWindowW, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos,
-                GetForegroundWindow, GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
-                GetWindowThreadProcessId, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible,
-                IsZoomed, MSG, SW_RESTORE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
-                SWP_NOOWNERZORDER, SWP_NOSIZE, SetForegroundWindow, SetWindowLongPtrW,
+                GetForegroundWindow, GetMessageW, GetShellWindow, GetWindowLongPtrW, GetWindowRect,
+                GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST, IsIconic, IsWindow,
+                IsWindowVisible, IsZoomed, MSG, SW_RESTORE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
+                SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SetForegroundWindow, SetWindowLongPtrW,
                 SetWindowPos, ShowWindow, WINEVENT_OUTOFCONTEXT, WS_CAPTION, WS_EX_APPWINDOW,
                 WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
             },
@@ -182,34 +182,32 @@ fn is_covered(monitor: Rect) -> bool {
     window_at(bottom).is_some_and(|window| is_full_screen(window, monitor))
 }
 
-/// この位置で一番上に見える、ふつうの窓。タスクバーや、ほかのソフトが重ねる飾りは数えない。
+/// この位置で一番上に見える、ふつうの窓。
 fn window_at((x, y): (i32, i32)) -> Option<HWND> {
-    struct Search {
-        at: (i32, i32),
-        found: Option<HWND>,
-    }
-    unsafe extern "system" fn look(window: HWND, search: LPARAM) -> BOOL {
-        let search = unsafe { &mut *(search.0 as *mut Search) };
+    plain_windows()
+        .into_iter()
+        .find(|window| rect_of(*window).is_some_and(|rect| rect.contains(x, y)))
+}
+
+/// 見えている、ふつうの窓。上にあるものから並べる。タスクバーや、ほかのソフトが重ねる飾りは数えない。
+fn plain_windows() -> Vec<HWND> {
+    unsafe extern "system" fn collect(window: HWND, list: LPARAM) -> BOOL {
+        let list = unsafe { &mut *(list.0 as *mut Vec<HWND>) };
         let style = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) } as u32;
         let decoration =
             WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0 | WS_EX_TRANSPARENT.0;
-        let hit = unsafe { IsWindowVisible(window) }.as_bool()
+        if unsafe { IsWindowVisible(window) }.as_bool()
             && style & decoration == 0
             && !unsafe { IsIconic(window) }.as_bool()
             && !is_cloaked(window)
-            && rect_of(window).is_some_and(|rect| rect.contains(search.at.0, search.at.1));
-        if hit {
-            search.found = Some(window);
+        {
+            list.push(window);
         }
-        (!hit).into()
+        true.into()
     }
-    let mut search = Search {
-        at: (x, y),
-        found: None,
-    };
-    // 見つけて途中でやめた時も、失敗として返る。
-    let _ = unsafe { EnumWindows(Some(look), LPARAM(&raw mut search as isize)) };
-    search.found
+    let mut windows: Vec<HWND> = Vec::new();
+    let _ = unsafe { EnumWindows(Some(collect), LPARAM(&raw mut windows as isize)) };
+    windows
 }
 
 fn is_full_screen(window: HWND, monitor: Rect) -> bool {
@@ -276,6 +274,19 @@ pub fn raise(window: Window) -> bool {
         let _ = unsafe { ShowWindow(target, SW_RESTORE) };
     }
     bring_forward(target)
+}
+
+/// Perch の窓が前にあれば、その下にある、ほかのアプリの窓を前に出す。
+pub fn give_way() {
+    let me = unsafe { GetCurrentProcessId() };
+    if process_of(unsafe { GetForegroundWindow() }) != me {
+        return;
+    }
+    let next = plain_windows()
+        .into_iter()
+        .find(|window| process_of(*window) != me)
+        .unwrap_or_else(|| unsafe { GetShellWindow() });
+    bring_forward(next);
 }
 
 fn bring_forward(target: HWND) -> bool {

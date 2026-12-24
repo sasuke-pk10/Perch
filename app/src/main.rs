@@ -22,7 +22,8 @@ use perch_platform::{
 use perch_proto::{AgentMessage, Session, UiMessage};
 use settings::{Settings, Store};
 use tauri::{
-    AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry,
+    AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent, Wry,
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
 };
@@ -360,6 +361,12 @@ fn main() {
                 open_settings(app.handle(), "");
             }
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            // 閉じてからでは、Windows が帯の窓を前面に選び、作業中の窓へ文字が入らなくなる。
+            if window.label() == SETTINGS && matches!(event, WindowEvent::CloseRequested { .. }) {
+                desktop::give_way();
+            }
         })
         .build(tauri::generate_context!())
         .expect("Perchlet を起動できません")
