@@ -55,6 +55,10 @@ def move(x, y):
     for step in range(1, 9):
         user32.SetCursorPos(int(at.x + (x - at.x) * step / 8), int(at.y + (y - at.y) * step / 8))
         time.sleep(0.015)
+    # 右クリックのメニューの後は、前とまったく同じ点へ飛ぶと画面に知らせが届かない。手で動かせば、必ず隣の点を通る。
+    for near in (2, 1, 0):
+        user32.SetCursorPos(int(x) - near, int(y))
+        time.sleep(0.01)
 
 
 def click(x, y, flags=(0x0002, 0x0004)):
@@ -270,32 +274,6 @@ def away():
 
 def item(perch, text):
     return until(lambda: perch.overlay.locator(".list, .peek").get_by_text(text).count() > 0, f"「{text}」が一覧に出ない")
-
-
-def study(perch, label):
-    """調査用。それまでに画面へ届いた知らせと、同じ点・ずらした点へ乗せた時の知らせを出す。"""
-    page = perch.overlay
-    page.evaluate("""() => {
-        if (window.trail) return;
-        window.trail = [];
-        const note = (...what) => window.trail.push([Date.now() % 100000, ...what]);
-        for (const type of ['pointerover', 'pointerout', 'pointermove', 'pointerdown', 'pointerup', 'pointercancel', 'contextmenu', 'blur', 'focus'])
-            window.addEventListener(type, (event) => note(type.replace('pointer', ''), event.clientX, event.clientY), true);
-        const dock = document.querySelector('.dock');
-        for (const type of ['pointerenter', 'pointerleave']) dock.addEventListener(type, () => note(type.toUpperCase()));
-        document.addEventListener('visibilitychange', () => note(document.visibilityState));
-    }""")
-    take = lambda: page.evaluate("window.trail.splice(0)")
-    state = lambda: page.evaluate("[document.querySelectorAll('.list').length, document.querySelector('.dock').matches(':hover'), document.visibilityState, document.hasFocus()]")
-    print(f"調査 {label}・ここまで [一覧, 乗っている, 見えている, 入力]={state()} {take()[-14:]}", flush=True)
-    x, y = perch.spot(page.locator(".band"))
-    for name, at in (("同じ点", x), ("7ずらす", x + 7), ("もう一度", x + 7), ("元の点", x)):
-        move(at, y)
-        time.sleep(0.9)
-        there, on = state(), take()
-        away()
-        time.sleep(0.9)
-        print(f"調査 {label}・{name} 乗せた={there} {on[:6]} 外した={state()} {take()[-4:]}", flush=True)
 
 
 def main(perch):
@@ -531,60 +509,32 @@ def main(perch):
         until(lambda: not window_titled("Perchlet の設定"), "設定の窓が閉じない")
         until(lambda: front()[0] == editor, "設定を閉じても、作業中の窓へ戻らない", 3)
 
-    @check("調査")
+    @check("起動中にもう一度起動すると、設定が前に出る。閉じても最小化しても、作業中の窓へ戻る")
     def _():
         title = "Perchlet の設定"
-        band = lambda: perch.spot(perch.overlay.locator(".band"))
-
-        def close():
-            until(lambda: front()[1] == title, "設定が前に出ない")
-            time.sleep(1)
-            user32.PostMessageW(window_titled(title), 0x0010, 0, 0)
-            until(lambda: not window_titled(title), "設定の窓が閉じない")
-            time.sleep(0.5)
 
         def launch():
+            activate(editor)
             press_with_windows_key(0x52)
-            time.sleep(1)
+            until(lambda: front()[0] != editor, "起動の入力欄が出ない", 5)
+            time.sleep(0.5)
             write(str(Path(PERCH).resolve()))
             press(0x0D)
+            until(lambda: window_titled(title), "設定が開かない")
+            time.sleep(1)
+            assert front()[1] == title, f"設定が前に出ない: {front()}"
 
-        away()
-        time.sleep(1)
-        study(perch, "はじめ")
-        activate(editor)
-        click(*band(), (0x0008, 0x0010))
-        time.sleep(0.6)
-        press(0x1B)
-        time.sleep(0.6)
-        away()
-        study(perch, "右クリックだけ")
-        activate(editor)
         launch()
-        close()
-        print("調査 設定を閉じた後の前面:", front(), flush=True)
-        study(perch, "設定だけ")
-        activate(editor)
-        click(*band(), (0x0008, 0x0010))
-        time.sleep(0.6)
-        for key in (0x28, 0x28, 0x0D):
-            press(key)
-            time.sleep(0.15)
-        close()
-        away()
-        study(perch, "両方")
-        activate(editor)
-        launch()
-        until(lambda: front()[1] == title, "設定が前に出ない")
-        time.sleep(1)
-        user32.ShowWindow(window_titled(title), 6)
-        time.sleep(1)
-        print("調査 設定を最小化した後の前面:", front(), flush=True)
         user32.PostMessageW(window_titled(title), 0x0010, 0, 0)
         until(lambda: not window_titled(title), "設定の窓が閉じない")
         time.sleep(0.5)
-        print("調査 最小化した設定を閉じた後の前面:", front(), flush=True)
-        activate(editor)
+        assert front()[0] == editor, f"閉じた後、作業中の窓へ戻らない: {front()}"
+        launch()
+        user32.ShowWindow(window_titled(title), 6)
+        time.sleep(1)
+        assert front()[0] == editor, f"最小化した後、作業中の窓へ戻らない: {front()}"
+        user32.PostMessageW(window_titled(title), 0x0010, 0, 0)
+        until(lambda: not window_titled(title), "最小化した設定の窓が閉じない")
 
     @check("ほかのモニターでは鳥が1羽眠り、質問が届くと知らせ、そこで答えるとメインからも消える")
     def _():

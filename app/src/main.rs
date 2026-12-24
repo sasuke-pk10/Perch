@@ -240,7 +240,7 @@ fn open_settings(app: &AppHandle, section: &str) {
         let _ = window.set_focus();
         return;
     }
-    let _ = WebviewWindowBuilder::new(
+    let window = WebviewWindowBuilder::new(
         app,
         SETTINGS,
         WebviewUrl::App(format!("settings.html#{section}").into()),
@@ -249,6 +249,10 @@ fn open_settings(app: &AppHandle, section: &str) {
     .inner_size(560.0, 640.0)
     .min_inner_size(420.0, 420.0)
     .build();
+    // 作っただけでは、作業中の窓の後ろに開くことがある。
+    if let Ok(window) = window {
+        let _ = window.set_focus();
+    }
 }
 
 /// 窓を作る処理は、メニューの知らせを受けたスレッドの上では待ち合わせで固まることがある。
