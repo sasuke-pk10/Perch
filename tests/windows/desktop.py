@@ -304,7 +304,8 @@ def study(perch, label):
                 last = now
             time.sleep(0.004)
         trail = page.evaluate("window.trail.splice(0)")
-        print(f"調査 {label}・{step} 一覧={page.locator('.list').count()} 知らせ{len(trail)}件 {trail[:36]}\n    窓{len(seen)}件 {seen[:14]}", flush=True)
+        box = page.evaluate("(() => { const r = document.querySelector('.band').getBoundingClientRect(); return [r.left, r.right, document.querySelector('.band').innerText, document.querySelector('.slot').getAttribute('style')] })()")
+        print(f"調査 {label}・{step} 一覧={page.locator('.list').count()} 狙い={x:.0f} 帯={box} 知らせ{len(trail)}件 {trail[:36]}\n    窓{len(seen)}件 {seen[:14]}", flush=True)
     time.sleep(0.4)
 
 
@@ -362,8 +363,6 @@ def main(perch):
     if not results[-1][0]:
         raise AssertionError("CLI とつながらないので、続きは確かめられない")
 
-    study(perch, "最初")
-
     @check("質問が届くと帯が伸びて知らせ、作業中の窓からフォーカスを奪わない")
     def _():
         away()
@@ -385,6 +384,8 @@ def main(perch):
         assert perch.overlay.locator(".told").get_by_text("ぶどう").count(), "何と答えたかを読む前に消えた"
         until(lambda: perch.overlay.get_by_text("回答: ぶどう").count(), "返答が届かない")
         assert front()[0] == editor, front()
+        away()
+        until(lambda: perch.overlay.locator(".list").count() == 0, "答えた後に完了が届くと、一覧が閉じない", 4)
 
     @check("入力欄に日本語を書いて返答でき、終わると作業中の窓へ戻る")
     def _():
@@ -413,8 +414,6 @@ def main(perch):
         assert root == editor, f"後ろの窓でなく {root} がクリックを受ける"
         click(x, y)
         until(lambda: front()[0] == editor, "後ろの窓に届かない", 3)
-
-    study(perch, "入力欄を使った後")
 
     @check("計画を Peek で読み、理由を添えて差し戻せる")
     def _():
@@ -482,8 +481,6 @@ def main(perch):
         until(lambda: perch.overlay.get_by_text("回答: りんご").count(), "返答が届かない")
         shot("11-再起動後")
 
-    study(perch, "開き直した後")
-
     @check("タスクバーを自動的に隠す設定では、最大化した窓の上に帯が残り、全画面の時は消える")
     def _():
         hidden = lambda: perch.overlay.locator(".slot.hidden").count()
@@ -504,8 +501,6 @@ def main(perch):
             user32.SetWindowPos(editor, 0, 450, 10, 500, 260, 0x0030)
             set_auto_hide(False)
         until(lambda: not hidden(), "全画面を終えても帯が戻らない", 3)
-
-    study(perch, "自動的に隠す設定の後")
 
     @check("エクスプローラーを再起動しても、帯が戻る")
     def _():

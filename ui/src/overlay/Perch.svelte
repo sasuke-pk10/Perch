@@ -165,6 +165,7 @@
   }
   const writing = () => root.contains(document.activeElement) && document.activeElement instanceof HTMLTextAreaElement;
 
+  const isSent = (id: string) => ['sending', 'delivered'].includes(inbox.deliveries[id]?.state ?? '');
   function enter() {
     clearTimeout(hoverTimer);
     if (!listOpen) hoverTimer = setTimeout(openList, OPEN_DELAY);
@@ -172,7 +173,9 @@
   function leave() {
     clearTimeout(hoverTimer);
     hoverTimer = setTimeout(() => {
-      if (listOpen && !pinned && !peekItem && !writing()) closeList();
+      // 答えると一覧が縮んでカーソルが外れる。何と答えたかを読める間は待つ。
+      if (inbox.items.some(({ id }) => isSent(id))) leave();
+      else if (listOpen && !pinned && !peekItem && !writing()) closeList();
     }, CLOSE_DELAY);
   }
   function openMenu() {
@@ -198,10 +201,10 @@
     const replyId = crypto.randomUUID();
     inbox = replySent(inbox, replyId, item.id, content);
     void link.send({ type: 'reply', replyId, itemId: item.id, answer: content });
-    const peeked = peekItem !== undefined;
-    // 答えると一覧が縮んでカーソルが外れる。残りを続けて処理でき、最後の1件でも何と答えたかを読めるようにする。
-    if (pendingCount > 1 || (!peeked && content.type !== 'key')) pinned = true;
+    // 項目が減って一覧が縮んでも、残りを続けて処理できるようにする。
+    if (pendingCount > 1) pinned = true;
     if (content.type === 'key') return;
+    const peeked = peekItem !== undefined;
     peekItem = undefined;
     // カーソルは一覧の外にあるので、残りがなければここで閉じる。
     if (peeked && pendingCount <= 1) closeList();
@@ -228,8 +231,7 @@
   function clickOutside() {
     if (!listOpen || peekItem) return;
     // 送った答えの印は、書きかけではない。
-    const sent = (id: string) => ['sending', 'delivered'].includes(inbox.deliveries[id]?.state ?? '');
-    if (!Object.entries(drafts).some(([id, draft]) => !sent(id) && isStarted(draft))) closeList();
+    if (!Object.entries(drafts).some(([id, draft]) => !isSent(id) && isStarted(draft))) closeList();
     else pinned = false;
   }
 </script>
