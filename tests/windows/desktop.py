@@ -273,43 +273,29 @@ def item(perch, text):
 
 
 def study(perch, label):
-    """調査用。カーソルを乗せて止めた時と外した時に、画面へ届く知らせと、窓の変化を時刻付きで出す。"""
+    """調査用。それまでに画面へ届いた知らせと、同じ点・ずらした点へ乗せた時の知らせを出す。"""
     page = perch.overlay
     page.evaluate("""() => {
         if (window.trail) return;
         window.trail = [];
         const note = (...what) => window.trail.push([Date.now() % 100000, ...what]);
-        for (const type of ['pointerover', 'pointerout', 'pointermove', 'blur', 'focus', 'resize'])
-            window.addEventListener(type, (event) => note(type.replace('pointer', ''), event.clientX, event.clientY, event.target?.getAttribute?.('class') ?? event.target?.nodeName ?? 'window'), true);
+        for (const type of ['pointerover', 'pointerout', 'pointermove', 'pointerdown', 'pointerup', 'pointercancel', 'contextmenu', 'blur', 'focus'])
+            window.addEventListener(type, (event) => note(type.replace('pointer', ''), event.clientX, event.clientY), true);
         const dock = document.querySelector('.dock');
         for (const type of ['pointerenter', 'pointerleave']) dock.addEventListener(type, () => note(type.toUpperCase()));
-        new MutationObserver((all) => all.forEach((one) => note('変化', one.target.getAttribute('class'), one.target.getAttribute('style')))).observe(document.querySelector('.slot'), { attributes: true });
+        document.addEventListener('visibilitychange', () => note(document.visibilityState));
     }""")
+    take = lambda: page.evaluate("window.trail.splice(0)")
+    state = lambda: page.evaluate("[document.querySelectorAll('.list').length, document.querySelector('.dock').matches(':hover'), document.visibilityState, document.hasFocus()]")
+    print(f"調査 {label}・ここまで [一覧, 乗っている, 見えている, 入力]={state()} {take()[-14:]}", flush=True)
     x, y = perch.spot(page.locator(".band"))
-    band = under(x, y)
-    for step, place in (("乗せる", (x, y)), ("外す", (300, 200))):
-        page.evaluate("window.trail.length = 0")
-        seen, last, started = [], None, time.time()
-        move(*place)
-        while time.time() - started < 1.3:
-            rect, region = wintypes.RECT(), wintypes.RECT()
-            user32.GetWindowRect(wintypes.HWND(band), ctypes.byref(rect))
-            kind = user32.GetWindowRgnBox(wintypes.HWND(band), ctypes.byref(region))
-            above, count = user32.GetWindow(wintypes.HWND(band), 3), 0
-            while above and count < 30:
-                above, count = user32.GetWindow(wintypes.HWND(above), 3), count + 1
-            now = (under(x, y) == band, under(*place) == band, rect.right, rect.bottom, kind, region.left, region.top, count, front()[1][:10])
-            if now != last:
-                seen.append((int(time.time() * 1000) % 100000, *now))
-                last = now
-            time.sleep(0.004)
-        trail = page.evaluate("window.trail.splice(0)")
-        box = page.evaluate("(() => { const r = document.querySelector('.band').getBoundingClientRect(); return [r.left, r.right, document.querySelector('.band').innerText, document.querySelector('.slot').getAttribute('style')] })()")
-        print(f"調査 {label}・{step} 一覧={page.locator('.list').count()} 狙い={x:.0f} 帯={box} 知らせ{len(trail)}件 {trail[:36]}\n    窓{len(seen)}件 {seen[:14]}", flush=True)
-    time.sleep(0.4)
-
-
-user32.GetWindow.argtypes, user32.GetWindow.restype = [wintypes.HWND, wintypes.UINT], wintypes.HWND
+    for name, at in (("同じ点", x), ("7ずらす", x + 7), ("もう一度", x + 7), ("元の点", x)):
+        move(at, y)
+        time.sleep(0.9)
+        there, on = state(), take()
+        away()
+        time.sleep(0.9)
+        print(f"調査 {label}・{name} 乗せた={there} {on[:6]} 外した={state()} {take()[-4:]}", flush=True)
 
 
 def main(perch):
@@ -547,22 +533,56 @@ def main(perch):
 
     @check("調査")
     def _():
+        title = "Perchlet の設定"
+        band = lambda: perch.spot(perch.overlay.locator(".band"))
+
+        def close():
+            until(lambda: front()[1] == title, "設定が前に出ない")
+            time.sleep(1)
+            user32.PostMessageW(window_titled(title), 0x0010, 0, 0)
+            until(lambda: not window_titled(title), "設定の窓が閉じない")
+            time.sleep(0.5)
+
+        def launch():
+            press_with_windows_key(0x52)
+            time.sleep(1)
+            write(str(Path(PERCH).resolve()))
+            press(0x0D)
+
         away()
         time.sleep(1)
-        study(perch, "右クリックと設定の後")
-        activate(under(*perch.spot(perch.overlay.locator(".band"))))
-        study(perch, "帯を無理に前面にした時")
+        study(perch, "はじめ")
         activate(editor)
-        study(perch, "メモ帳を前に戻した後")
-        subprocess.Popen([PERCH])
-        until(lambda: front()[1] == "Perchlet の設定", "設定が前に出ない")
+        click(*band(), (0x0008, 0x0010))
+        time.sleep(0.6)
+        press(0x1B)
+        time.sleep(0.6)
+        away()
+        study(perch, "右クリックだけ")
+        activate(editor)
+        launch()
+        close()
+        print("調査 設定を閉じた後の前面:", front(), flush=True)
+        study(perch, "設定だけ")
+        activate(editor)
+        click(*band(), (0x0008, 0x0010))
+        time.sleep(0.6)
+        for key in (0x28, 0x28, 0x0D):
+            press(key)
+            time.sleep(0.15)
+        close()
+        away()
+        study(perch, "両方")
+        activate(editor)
+        launch()
+        until(lambda: front()[1] == title, "設定が前に出ない")
         time.sleep(1)
-        user32.ShowWindow(window_titled("Perchlet の設定"), 6)
+        user32.ShowWindow(window_titled(title), 6)
         time.sleep(1)
         print("調査 設定を最小化した後の前面:", front(), flush=True)
-        study(perch, "設定を最小化した後")
-        user32.PostMessageW(window_titled("Perchlet の設定"), 0x0010, 0, 0)
-        until(lambda: not window_titled("Perchlet の設定"), "設定の窓が閉じない")
+        user32.PostMessageW(window_titled(title), 0x0010, 0, 0)
+        until(lambda: not window_titled(title), "設定の窓が閉じない")
+        time.sleep(0.5)
         print("調査 最小化した設定を閉じた後の前面:", front(), flush=True)
         activate(editor)
 
