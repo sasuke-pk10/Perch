@@ -1,0 +1,125 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
+  <img src="docs/images/hero-light.png" alt="Perchlet。AI エージェントの質問と承認に、タスクバーの端で答える。">
+</picture>
+
+Perchlet は、WSL で動かしている AI コーディングエージェントの質問・承認待ち・完了を、Windows のタスクバーの端に溜めておくアプリです。窓を切り替えずに、その場で答えられます。
+
+## できること
+
+### 止まっているエージェントに気づく
+
+<img src="docs/images/notice.png" width="634" alt="タスクバーの右端に「web-shop 質問」の文字と3羽の鳥、件数の3が出ている">
+
+動いているエージェントの数だけ、鳥が止まります。質問や承認待ち、完了があると、鳴き声と表示で知らせます。知らせは流れて消えず、答えるまで残ります。
+
+サブエージェントの完了では知らせません。サブエージェントが承認を待っている時だけ、印を付けて知らせます。
+
+### その場で答える
+
+<img src="docs/images/question.png" width="560" alt="一覧で web-shop の質問を開き、選択肢と自由記述の欄が出ている">
+
+カーソルを乗せると一覧が開きます。選択肢を押すか、文章を書いて送ると、動いている端末へ届きます。端末で続きをしたい時は「ターミナルへ移動」で窓を前に出せます。
+
+### 長い計画を読んで決める
+
+<img src="docs/images/plan.png" width="820" alt="計画を大きく開き、承認と差し戻しのボタンが出ている">
+
+計画や長い文章は大きく開いて読めます。そのまま承認するか、直してほしい点を書いて差し戻せます。
+
+<sub>画面は実際の Perchlet です。エージェントには、テスト用の代役を使っています。</sub>
+
+## 入手
+
+<table>
+  <tr>
+    <td><img src="docs/images/icon.svg" width="72" alt="Perchlet のアイコン"></td>
+    <td><b>Perchlet</b><br>Microsoft Store で審査中です。公開されたら、ここにリンクを載せます。</td>
+  </tr>
+</table>
+
+Windows 11（x64）と WSL 2 が必要です。エージェントは含まれないので、それぞれの利用契約が別に要ります。
+
+## 使い始める
+
+1. Perchlet を起動すると、設定画面が開きます。使っている WSL の「入れる」を押します。
+2. WSL の端末を開き直します。
+3. いつものコマンド（`claude`、`codex`、`agy`、`kiro-cli`）でエージェントを起動します。
+
+### エージェントごとの準備
+
+| エージェント | 手順3のほかに必要なこと |
+| --- | --- |
+| Claude Code | なし |
+| Codex | 起動時に出る Hook の確認画面で `perch hook` を認めると、完了も届きます（0.163 以降） |
+| Antigravity CLI | 設定画面の「質問と完了も知らせる」で登録します |
+| Kiro CLI | 3.4.0 以降。設定画面の「質問と完了も知らせる」で登録します |
+
+登録する前に、設定ファイルのどこへ何を書き足すかを画面で確かめられます。
+
+### Perchlet を通さずに起動する
+
+```sh
+PERCH_OFF=1 claude
+```
+
+## 削除する
+
+**先に設定画面の「取り除く」を押してから**、Windows の設定で Perchlet を削除してください。WSL に入れたものと、シェルの設定に足した行が元に戻ります。
+
+先に削除してしまった時は、WSL で次を実行します。
+
+```sh
+~/.local/share/perch/perch remove
+```
+
+## 情報の扱い
+
+利用者の情報を、開発者や第三者へ送りません。利用状況の計測も広告もありません。詳しくは[プライバシーポリシー](packaging/store/privacy.md)にあります。
+
+## 仕組み
+
+```text
+[WSL]      端末 ⇄ perch wrap ⇄ claude / codex / agy / kiro-cli
+                     ↑ perch hook（知らせるだけで、判断は返さない）
+                     │
+                perch bridge
+                     │ wsl.exe の標準入出力
+[Windows]  Perchlet（タスクバーの端、一覧、計画の画面）
+```
+
+`perch wrap` が端末とエージェントの間に入り、画面と入力を中継します。返答は、端末で打った時と同じようにエージェントへ届きます。ネットワークのポートは開きません。準備に失敗した時は、エージェントをそのまま起動します。
+
+コマンドやリポジトリの名前は、開発中の名前の `perch` のままです。設計の詳細は [docs/plan.md](docs/plan.md) にあります。
+
+## 開発
+
+Rust と Node.js 22 を使います。画面は、Windows がなくてもブラウザーで動かせます。
+
+```sh
+cd ui
+npm ci
+npm run dev
+```
+
+| 場所 | 中身 |
+| --- | --- |
+| `ui/` | 画面（Svelte + TypeScript） |
+| `app/` | Windows アプリの本体（Tauri v2） |
+| `crates/perch-agent/` | WSL 側で動く `perch` コマンド |
+| `crates/perch-platform/` | WSL との接続と、Windows 固有の処理 |
+| `crates/perch-proto/` | 両者の間の通信の型 |
+| `packaging/` | [Microsoft Store へ出す手順](packaging/README.md) |
+
+変更を送る前に、次を通します。Windows 用のビルドと試験は [GitHub Actions](.github/workflows/ci.yml) が行います。
+
+```sh
+(cd ui && npm ci && npm run check && npm test && npm run build)
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+---
+
+Perchlet は個人が開発したアプリで、各エージェントの提供元とは関係ありません。
