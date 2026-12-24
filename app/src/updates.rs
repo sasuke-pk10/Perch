@@ -19,6 +19,8 @@ use crate::{overlay, settings};
 
 /// 開き直してもらうには、起動から60秒以上動いている必要がある。最初に見るまでの時間も兼ねる。
 const LOOK_EVERY: Duration = Duration::from_secs(61);
+/// 起動した直後など、ネットワークにつながっていなかった時に、もう一度確かめるまでの時間。
+const RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
@@ -168,10 +170,18 @@ impl Updates {
         }) else {
             return;
         };
-        if !update.can_be_silent() || update.download() != Outcome::Completed {
+        if !update.can_be_silent() {
             self.leave_to_user(app, &update);
             return;
         }
+        if !self.is_quiet(app) {
+            return;
+        }
+        if update.download() != Outcome::Completed {
+            self.leave_to_user(app, &update);
+            return;
+        }
+        // 取り終えるまでの間に、質問が届いているかもしれない。
         if !self.is_quiet(app) {
             return;
         }
@@ -267,8 +277,16 @@ pub fn follow(app: &AppHandle) {
                 continue;
             }
             let updates = app.state::<Updates>();
-            let checked_at = updates.with(|state| state.checked_at);
-            if is_due(checked_at, settings.check_every.period(), SystemTime::now()) {
+            let (checked_at, failed) = updates.with(|state| {
+                let failed = matches!(state.status, Status::Failed { .. });
+                (state.checked_at, failed)
+            });
+            let every = if failed {
+                RETRY_AFTER
+            } else {
+                settings.check_every.period()
+            };
+            if is_due(checked_at, every, SystemTime::now()) {
                 updates.check(&app);
             }
             updates.install_quietly(&app);

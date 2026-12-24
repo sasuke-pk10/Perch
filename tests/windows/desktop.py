@@ -502,6 +502,15 @@ def main(perch):
         memory = lambda: sum(int(size) for size in subprocess.run(
             ["powershell", "-NoProfile", "-Command", "(Get-Process msedgewebview2).PrivateMemorySize64"],
             capture_output=True, encoding="utf-8").stdout.split()) / 1e6
+        # 前の確かめで溜まった完了を片付けて、呼んでいる鳥がいない状態から始める。
+        perch.open_list()
+        while perch.overlay.locator(".list article").count():
+            left = perch.overlay.locator(".list article").count()
+            if not perch.overlay.get_by_role("button", name="片付ける").count():
+                click(*perch.spot(perch.overlay.locator(".list .head")))
+            click(*perch.spot(perch.overlay.get_by_role("button", name="片付ける")))
+            until(lambda: perch.overlay.locator(".list article").count() < left, "片付かない")
+        until(lambda: perch.overlay.locator(".list").count() == 0, "空の一覧が残る", 3)
         activate(editor)
         away()
         before = memory()
@@ -525,6 +534,7 @@ def main(perch):
             shot("18-2つ目の一覧")
             assert perch.overlay.locator(".list").count() == 0, "メインの一覧まで開いた"
             click(*perch.spot(other.get_by_role("button", name="ぶどう")))
+            assert front()[0] == editor, front()
             for page in (perch.overlay, other):
                 until(lambda: not page.locator(".count.calling").count(), "答えた質問が残っている")
             away()

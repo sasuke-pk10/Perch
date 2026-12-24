@@ -3,6 +3,7 @@
 Store から入れたものではないので、新しい版は見つからない。固まらず、答えが返ることだけを確かめる。
 """
 
+import re
 import sys
 import time
 
@@ -18,5 +19,6 @@ with sync_playwright() as playwright:
         except Exception:
             time.sleep(0.5)
     page.get_by_role("button", name="更新を確認").click()
-    page.wait_for_function("/最新の版です|確かめられませんでした/.test(document.querySelector('#update').innerText)", timeout=60000)
-    print("合格 更新の確認が返る:", page.locator("#update [role=status]").inner_text())
+    words = page.locator("#update [role=status]")
+    words.filter(has_text=re.compile("最新の版です|確かめられませんでした")).wait_for(timeout=60000)
+    print("合格 更新の確認が返る:", words.inner_text())

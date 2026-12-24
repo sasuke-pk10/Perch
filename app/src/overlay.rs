@@ -162,11 +162,18 @@ impl Strip {
             None => build(app, &label).ok()?,
         };
         let system = system(&window)?;
-        system.accept_focus(false);
-        system.shape(&[]);
-        let _ = window.show();
-        // 表示する時に、窓の種類が作り直されることがある。
-        system.accept_focus(false);
+        let (done, shown) = std::sync::mpsc::channel();
+        // ほかのスレッドから頼んだ表示は後回しにされ、先に決めた窓の種類を消してしまう。
+        app.run_on_main_thread(move || {
+            system.accept_focus(false);
+            system.shape(&[]);
+            let _ = window.show();
+            // 表示する時に、窓の種類が作り直されることがある。
+            system.accept_focus(false);
+            let _ = done.send(());
+        })
+        .ok()?;
+        shown.recv().ok()?;
         Some(Self {
             label,
             system,
