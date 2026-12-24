@@ -475,6 +475,12 @@ def main(perch):
         activate(editor)
         away()
         until(lambda: perch.overlay.locator(".list").count() == 0, "一覧が閉じない")
+        perch.overlay.evaluate("""() => {
+            const dock = document.querySelector('.dock');
+            window.trail = [];
+            for (const type of ['pointerenter', 'pointerleave', 'pointermove', 'contextmenu'])
+                dock.addEventListener(type, () => window.trail.at(-1) === type || window.trail.push(type), true);
+        }""")
         click(*perch.spot(perch.overlay.locator(".band")), (0x0008, 0x0010))
         until(menu, "メニューが出ない", 5)
         time.sleep(0.3)
@@ -482,7 +488,12 @@ def main(perch):
         press(0x1B)
         until(lambda: not menu(), "メニューが閉じない", 3)
         until(lambda: front()[0] == editor, "作業中の窓へ戻らない", 3)
+        try:
+            perch.open_list()
+        finally:
+            print("カーソルの記録:", perch.overlay.evaluate("window.trail"), flush=True)
         away()
+        until(lambda: perch.overlay.locator(".list").count() == 0, "一覧が閉じない")
         click(*perch.spot(perch.overlay.locator(".band")), (0x0008, 0x0010))
         until(menu, "2度目のメニューが出ない", 5)
         for key in (0x28, 0x28, 0x0D):

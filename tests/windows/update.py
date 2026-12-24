@@ -16,8 +16,11 @@ with sync_playwright() as playwright:
             browser = playwright.chromium.connect_over_cdp("http://127.0.0.1:9222")
             page = next(page for page in browser.contexts[0].pages if "settings.html" in page.url)
             break
-        except Exception:
+        except Exception as error:
+            last = error
             time.sleep(0.5)
+    else:
+        raise AssertionError(f"設定の画面につながらない（{last!r}）")
     page.get_by_role("button", name="更新を確認").click()
     words = page.locator("#update [role=status]")
     words.filter(has_text=re.compile("最新の版です|確かめられませんでした")).wait_for(timeout=60000)

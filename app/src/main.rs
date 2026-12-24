@@ -140,11 +140,20 @@ fn return_focus(window: WebviewWindow, overlay: State<'_, Overlays>) {
 /// 帯を右クリックした時のメニュー。閉じるまで戻らない。
 #[tauri::command(async)]
 fn open_menu(window: WebviewWindow, overlay: State<'_, Overlays>, menu: State<'_, Menu<Wry>>) {
-    overlay.take_focus(&window);
+    let writing = overlay.take_focus(&window);
     let _ = window.popup_menu(&*menu);
-    // 選んだ項目は、メニューが閉じた少し後に届く。
-    std::thread::sleep(std::time::Duration::from_millis(150));
-    overlay.return_focus(&window);
+    // 選んだ項目の知らせは先に並んでいるので、1往復すれば処理が済んでいる。
+    let (done, passed) = std::sync::mpsc::channel();
+    let asked = window.run_on_main_thread(move || {
+        let _ = done.send(());
+    });
+    if asked.is_ok() {
+        let _ = passed.recv();
+    }
+    // 返答を書いている途中なら、そのまま続きを書ける。
+    if !writing {
+        overlay.return_focus(&window);
+    }
 }
 
 #[tauri::command]
@@ -158,12 +167,8 @@ fn check_updates(app: AppHandle, updates: State<'_, Updates>) {
 }
 
 #[tauri::command(async)]
-fn install_update(
-    app: AppHandle,
-    window: WebviewWindow,
-    updates: State<'_, Updates>,
-) -> Result<(), String> {
-    updates.install_now(&app, &window)
+fn install_update(app: AppHandle, window: WebviewWindow, updates: State<'_, Updates>) {
+    updates.install(&app, &window);
 }
 
 /// CLI の出力に含まれるリンクなので、ブラウザで開くもの以外は通さない。
@@ -312,7 +317,6 @@ fn main() {
             app.manage(wsl.clone());
             let link = link::start(wsl, wake, move |hub, message| {
                 handle.state::<Places>().note(hub, &message);
-                handle.state::<Updates>().note(hub);
                 let _ = handle.emit("agent", message);
             })?;
             app.manage(link);
@@ -327,6 +331,7 @@ fn main() {
             let menu = Menu::with_items(app, &[&open, &update, &quit])?;
             // 帯の右クリックでも、同じものを出す。
             app.manage(menu.clone());
+            app.manage(update);
             let mut tray = TrayIconBuilder::new()
                 .tooltip("Perchlet")
                 .menu(&menu)
@@ -334,7 +339,11 @@ fn main() {
                     "settings" => later(app, |app| open_settings(app, "")),
                     "update" => later(app, |app| {
                         open_settings(app, "update");
-                        app.state::<Updates>().check(app);
+                        let updates = app.state::<Updates>();
+                        match app.get_webview_window(SETTINGS) {
+                            Some(window) if updates.is_found() => updates.install(app, &window),
+                            _ => updates.check(app),
+                        }
                     }),
                     "quit" => app.exit(0),
                     _ => {}

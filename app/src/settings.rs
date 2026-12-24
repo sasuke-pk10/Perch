@@ -13,7 +13,7 @@ pub struct Settings {
     pub projects: Vec<ProjectName>,
     /// メイン以外のモニターのタスクバーにも帯を出す。
     pub every_monitor: bool,
-    pub auto_update: bool,
+    pub auto_check: bool,
     pub check_every: CheckEvery,
 }
 
@@ -52,7 +52,7 @@ impl Default for Settings {
             volume: 0.5,
             projects: Vec::new(),
             every_monitor: true,
-            auto_update: true,
+            auto_check: true,
             check_every: CheckEvery::Day,
         }
     }
@@ -126,7 +126,7 @@ mod tests {
         .unwrap();
         let old = Store::open(path.clone()).get();
         assert_eq!((old.look.as_str(), old.projects.len()), ("dot", 1));
-        assert!(old.every_monitor && old.auto_update);
+        assert!(old.every_monitor && old.auto_check);
         fs::write(&path, "壊れた").unwrap();
         assert_eq!(Store::open(path.clone()).get(), Settings::default());
         fs::remove_file(path).unwrap();

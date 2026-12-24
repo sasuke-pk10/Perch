@@ -29,6 +29,7 @@ export function trackShape(root: HTMLElement, shape: Host['shape']): () => void 
   }
   function tell(parts: Record<string, Part>) {
     const open = 'list' in parts || 'peek' in parts;
+    // 受け取る側が実際の画素に直すので、倍率だけが変わった時も伝え直す。
     const next = JSON.stringify([parts, open, devicePixelRatio]);
     if (next === last) return;
     last = next;

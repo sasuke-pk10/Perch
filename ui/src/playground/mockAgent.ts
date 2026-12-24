@@ -56,7 +56,8 @@ export class MockAgent implements Link {
       if (outcome === 'draftInTerminal' || outcome === 'notWritten') return;
       this.onlog(`${this.#sessions.get(item.sessionId)?.project} ← ${answerText(item, answer)}`);
       if (outcome !== 'delivered') return;
-      if (answer.type !== 'key') this.#settle(item);
+      // 本物も、届くとすぐに項目を消す。
+      if (answer.type !== 'key') this.#settle(item, 0);
       else if (answer.key === 'enter' || answer.key === 'escape') this.#settle(item, 200);
       else this.#moveChoice(itemId, answer.key === 'up' ? -1 : 1);
     }, 450);

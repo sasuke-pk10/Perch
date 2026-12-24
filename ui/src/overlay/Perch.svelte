@@ -39,6 +39,8 @@
   const OPEN_DELAY = 130;
   const CLOSE_DELAY = 380;
   const ANNOUNCE_FOR = 3200;
+  /** WSL 側は届くとすぐに項目を消すので、何と答えたかを読める間だけ残す。 */
+  const SHOW_DELIVERED = 1400;
 
   let inbox = $state.raw<Inbox>(emptyInbox);
   let listOpen = $state(false);
@@ -73,6 +75,10 @@
   onMount(() => {
     const stop = link.listen({
       message(message) {
+        if (message.type === 'itemRemoved' && inbox.deliveries[message.itemId]?.state === 'delivered') {
+          setTimeout(() => (inbox = receive(inbox, message)), SHOW_DELIVERED);
+          return;
+        }
         const known = new Set(inbox.items.map((item) => item.id));
         const changed = message.type === 'snapshot' ? message.items : message.type === 'itemChanged' ? [message.item] : [];
         inbox = receive(inbox, message);
@@ -159,19 +165,23 @@
   }
   const writing = () => root.contains(document.activeElement) && document.activeElement instanceof HTMLTextAreaElement;
 
+  /** メニューが出ている間にカーソルが外れても、その知らせは届かず、次に乗せた時の知らせも来ない。 */
+  let lostTrack = false;
   function enter() {
+    lostTrack = false;
     clearTimeout(hoverTimer);
     if (!listOpen) hoverTimer = setTimeout(openList, OPEN_DELAY);
   }
   function leave() {
     clearTimeout(hoverTimer);
     hoverTimer = setTimeout(() => {
-      if (!pinned && !peekItem && !writing()) closeList();
+      if (listOpen && !pinned && !peekItem && !writing()) closeList();
     }, CLOSE_DELAY);
   }
   function openMenu() {
     clearTimeout(hoverTimer);
     if (listOpen && !writing()) closeList();
+    lostTrack = true;
     host.openMenu();
   }
   function clickBand() {
@@ -221,7 +231,9 @@
   }
   function clickOutside() {
     if (!listOpen || peekItem) return;
-    if (!Object.values(drafts).some(isStarted)) closeList();
+    // 送った答えの印は、書きかけではない。
+    const sent = (id: string) => ['sending', 'delivered'].includes(inbox.deliveries[id]?.state ?? '');
+    if (!Object.entries(drafts).some(([id, draft]) => !sent(id) && isStarted(draft))) closeList();
     else pinned = false;
   }
 </script>
@@ -251,7 +263,7 @@
     </div>
   {/if}
 
-  <div class="dock" onpointerenter={enter} onpointerleave={leave}>
+  <div class="dock" onpointerenter={enter} onpointermove={() => lostTrack && enter()} onpointerleave={leave}>
     {#if listOpen && !peekItem}
       <section class="list" aria-label="未処理の一覧" transition:unfurl={{ duration: 240 * speed }}>
         {#if inbox.connection === 'lost'}

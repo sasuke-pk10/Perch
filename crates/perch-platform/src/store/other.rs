@@ -3,9 +3,7 @@
 use super::Outcome;
 
 #[derive(Clone)]
-pub struct Update {
-    pub version: String,
-}
+pub struct Update;
 
 pub struct Asking;
 

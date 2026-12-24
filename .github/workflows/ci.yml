@@ -155,3 +155,18 @@ jobs:
       - run: ./tests/windows/msix.ps1
         env:
           PYTHONUTF8: 1
+
+  # 開き直しは Windows Server では働かない。Windows 11 のランナーは arm64 だけなので、x64 の Perch をそのまま動かす。
+  reopen:
+    needs: windows
+    runs-on: windows-11-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: Perch-windows-x64
+          path: perch
+      - run: ./tests/windows/reopen.ps1
+        env:
+          PYTHONUTF8: 1

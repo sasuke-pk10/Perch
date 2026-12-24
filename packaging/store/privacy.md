@@ -31,6 +31,6 @@ WSL に加えたものは、設定画面の「取り除く」で元に戻せま�
 ## ほかのソフトウェア
 
 - 返答は、利用者が動かしているエージェントへ渡します。エージェントが提供元へ送る情報は、それぞれの提供元の方針に従います。
-- 新しい版があるかの確認と更新は、Windows を通じて Microsoft Store と行います。自動の確認は設定で止められます。Microsoft Store の扱いは Microsoft の方針に従います。
+- 新しい版があるかの確認、取得、更新は、Windows を通じて Microsoft Store と行います。自動の確認と取得は設定で止められます。Microsoft Store の扱いは Microsoft の方針に従います。
 - 画面の表示には、Windows に含まれる Microsoft Edge WebView2 を使います。WebView2 の扱いは Microsoft の方針に従います。
 - 表示された文章の中のリンクを押すと、既定のブラウザーで開きます。

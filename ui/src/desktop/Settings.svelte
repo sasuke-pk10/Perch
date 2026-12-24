@@ -88,7 +88,6 @@
   void look();
 
   let update = $state.raw<UpdateReport>();
-  let updateNote = $state('');
   const updateWords = $derived.by(() => {
     switch (update?.state) {
       case 'notFromStore':
@@ -98,11 +97,11 @@
       case 'latest':
         return '最新の版です。';
       case 'found':
-        return `${update.version} に更新できます。`;
+        return '新しい版があります。';
       case 'installing':
-        return `${update.version} を入れています。終わると、Perchlet は開き直されます。`;
+        return '新しい版を入れています。Perchlet は一度閉じて、開き直されます。戻らない時は、スタートメニューから開いてください。';
       case 'installed':
-        return `${update.version} を入れました。次に起動した時から使えます。`;
+        return '新しい版を入れました。次に起動した時から使えます。';
       case 'failed':
         return `確かめられませんでした。しばらくしてから、もう一度試してください。（${update.reason}）`;
       default:
@@ -114,14 +113,6 @@
       ? new Date(update.checkedAt).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
       : undefined,
   );
-  async function installUpdate() {
-    updateNote = '';
-    try {
-      await app.installUpdate();
-    } catch (error) {
-      updateNote = `更新できませんでした。${error}`;
-    }
-  }
   onMount(() => {
     const show = (id: string) => id && document.getElementById(id)?.scrollIntoView();
     const stops = [app.onUpdates((next) => (update = next)), app.onSection(show)];
@@ -255,27 +246,27 @@
         <span class="soft" role="status">{updateWords}</span>
       </div>
       {#if update?.state === 'found'}
-        <button class="act main" onclick={installUpdate}>更新する</button>
+        <button class="act main" onclick={app.installUpdate}>更新して再起動</button>
       {:else if update && update.state !== 'notFromStore'}
         <button class="act" disabled={update.state === 'checking' || update.state === 'installing'} onclick={app.checkUpdates}>更新を確認</button>
       {/if}
       {#if checkedAt}<p class="need">最後に確かめた時刻: {checkedAt}</p>{/if}
-      {#if updateNote}<p class="note" role="alert">{updateNote}</p>{/if}
+      {#if update?.state === 'found' && update.problem}<p class="note" role="alert">更新できませんでした。{update.problem}</p>{/if}
     </div>
     <div class="row">
       <label class="switch">
-        <input type="checkbox" bind:checked={settings.autoUpdate} onchange={save} />
-        自動で更新する
+        <input type="checkbox" bind:checked={settings.autoCheck} onchange={save} />
+        自動で確かめて、先に取っておく
       </label>
       <label class="every">
         確かめる間隔
-        <select bind:value={settings.checkEvery} disabled={!settings.autoUpdate} onchange={save}>
+        <select bind:value={settings.checkEvery} disabled={!settings.autoCheck} onchange={save}>
           <option value="sixHours">6時間ごと</option>
           <option value="day">毎日</option>
           <option value="week">毎週</option>
         </select>
       </label>
-      <p class="need">溜まっている質問や完了がなく、一覧も設定も閉じている時に入れて、開き直します。Store の自動更新を切っている時と、従量制の回線では、勝手に入れずに知らせます。</p>
+      <p class="need">新しい版があれば帯で知らせます。入れるのは、ここか右クリックのメニューの「更新して再起動」を押した時だけです。切っていても、Microsoft Store の自動更新で新しくなることがあります。</p>
     </div>
   </section>
   {#if problem}<p class="note" role="alert">{problem}</p>{/if}

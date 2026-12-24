@@ -1,4 +1,4 @@
-//! 新しい版をいつ探し、いつ入れるかを決める。取得と導入は Microsoft Store が行う。
+//! 新しい版を探して知らせ、利用者が選んだ時に入れる。取得と導入は Microsoft Store が行う。
 
 use std::{
     fs,
@@ -8,17 +8,13 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use perch_platform::{
-    hub::Hub,
-    store::{self, Outcome, Update},
-};
+use perch_platform::store::{self, Outcome, Update};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, Wry, menu::MenuItem};
 
 use crate::{overlay, settings};
 
-/// 開き直してもらうには、起動から60秒以上動いている必要がある。最初に見るまでの時間も兼ねる。
-const LOOK_EVERY: Duration = Duration::from_secs(61);
+const LOOK_EVERY: Duration = Duration::from_secs(60);
 /// 起動した直後など、ネットワークにつながっていなかった時に、もう一度確かめるまでの時間。
 const RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
 
@@ -30,16 +26,13 @@ pub enum Status {
     NotFromStore,
     Checking,
     Latest,
+    /// `problem` は、入れようとしてできなかった理由。
     Found {
-        version: String,
+        problem: Option<String>,
     },
-    Installing {
-        version: String,
-    },
+    Installing,
     /// 次に起動した時から新しい版になる。
-    Installed {
-        version: String,
-    },
+    Installed,
     Failed {
         reason: String,
     },
@@ -60,14 +53,18 @@ struct State {
     status: Status,
     checked_at: Option<SystemTime>,
     found: Option<Update>,
-    /// 断りなく入れられず、利用者に任せた版。同じ版を何度も知らせない。
-    left_to_user: Option<String>,
-    /// 質問や完了が溜まっているか。
-    waiting: bool,
+    /// 見つけた版を取り終えているか。
+    fetched: bool,
+    /// 取ろうとして、できなかった時刻。
+    failed_at: Option<SystemTime>,
+    /// 見つけたことを帯で知らせたか。
+    told: bool,
 }
 
 pub struct Updates {
     state: Mutex<State>,
+    /// 取得と導入を、同時に Store へ頼まない。
+    turn: Mutex<()>,
     /// 最後に確かめた時刻。起動し直しても、間隔を守る。
     record: PathBuf,
 }
@@ -88,9 +85,11 @@ impl Updates {
                 status,
                 checked_at,
                 found: None,
-                left_to_user: None,
-                waiting: false,
+                fetched: false,
+                failed_at: None,
+                told: false,
             }),
+            turn: Mutex::new(()),
             record,
         }
     }
@@ -99,9 +98,8 @@ impl Updates {
         change(&mut self.state.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
-    pub fn note(&self, hub: &Hub) {
-        let waiting = !hub.is_empty();
-        self.with(|state| state.waiting = waiting);
+    pub fn is_found(&self) -> bool {
+        self.with(|state| matches!(state.status, Status::Found { .. }))
     }
 
     pub fn report(&self) -> Report {
@@ -116,6 +114,13 @@ impl Updates {
     }
 
     fn show(&self, app: &AppHandle, status: Status) {
+        // 帯の知らせは消えるので、メニューにも残す。
+        if let Some(item) = app.try_state::<MenuItem<Wry>>() {
+            let _ = item.set_text(match status {
+                Status::Found { .. } => "更新して再起動",
+                _ => "更新を確認",
+            });
+        }
         self.with(|state| state.status = status);
         let _ = app.emit("updates", self.report());
     }
@@ -125,7 +130,7 @@ impl Updates {
         let begins = self.with(|state| {
             let busy = matches!(
                 state.status,
-                Status::NotFromStore | Status::Checking | Status::Installing { .. }
+                Status::NotFromStore | Status::Checking | Status::Installing
             );
             if !busy {
                 state.status = Status::Checking;
@@ -139,9 +144,7 @@ impl Updates {
         let found = store::find();
         let now = SystemTime::now();
         let status = match &found {
-            Ok(Some(update)) => Status::Found {
-                version: update.version.clone(),
-            },
+            Ok(Some(_)) => Status::Found { problem: None },
             Ok(None) => Status::Latest,
             Err(reason) => Status::Failed {
                 reason: reason.clone(),
@@ -150,6 +153,7 @@ impl Updates {
         self.with(|state| {
             state.checked_at = Some(now);
             state.found = found.unwrap_or_default();
+            state.fetched = false;
         });
         // 見つけた版を入れる前に終了したら、次に起動した時にもう一度探す。
         if matches!(status, Status::Latest)
@@ -160,81 +164,55 @@ impl Updates {
         self.show(app, status);
     }
 
-    /// 見つけてある版を、作業の邪魔をせずに入れる。
-    fn install_quietly(&self, app: &AppHandle) {
+    /// 見つけてある版を先に取っておき、帯で知らせる。アプリが閉じることはしない。
+    fn prepare(&self, app: &AppHandle) {
+        let update = self.with(|state| {
+            let rested = is_due(state.failed_at, RETRY_AFTER, SystemTime::now());
+            state.found.clone().filter(|_| rested && !state.fetched)
+        });
+        if let Some(update) = update.filter(|update| self.is_found() && update.can_be_silent()) {
+            let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+            let fetched = update.download() == Outcome::Completed;
+            self.with(|state| {
+                state.fetched = fetched;
+                state.failed_at = (!fetched).then(SystemTime::now);
+            });
+        }
+        // 一覧を開いている時や全画面の時は見えないので、見えるようになるまで待つ。
+        if self.is_found()
+            && app.state::<overlay::Overlays>().can_say()
+            && !self.with(|state| std::mem::replace(&mut state.told, true))
+        {
+            overlay::say(app, "更新があります");
+        }
+    }
+
+    /// 利用者が押した時に入れる。アプリは閉じられ、Windows が開き直す。終わるまで戻らない。
+    pub fn install(&self, app: &AppHandle, owner: &tauri::WebviewWindow) {
         let Some(update) = self.with(|state| {
-            state.found.clone().filter(|update| {
-                matches!(&state.status, Status::Found { .. })
-                    && state.left_to_user.as_ref() != Some(&update.version)
-            })
+            let found = matches!(state.status, Status::Found { .. });
+            let update = state.found.clone().filter(|_| found)?;
+            state.status = Status::Installing;
+            Some(update)
         }) else {
             return;
         };
-        if !update.can_be_silent() {
-            self.leave_to_user(app, &update);
-            return;
-        }
-        if !self.is_quiet(app) {
-            return;
-        }
-        if update.download() != Outcome::Completed {
-            self.leave_to_user(app, &update);
-            return;
-        }
-        // 取り終えるまでの間に、質問が届いているかもしれない。
-        if !self.is_quiet(app) {
-            return;
-        }
-        let version = update.version.clone();
-        self.show(
-            app,
-            Status::Installing {
-                version: version.clone(),
+        self.show(app, Status::Installing);
+        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        // Store の設定や回線の都合で断りなく入れられない時は、Store の確認の画面を出す。
+        let outcome = if update.can_be_silent() {
+            update.install()
+        } else {
+            ask(app, owner, update).map_or_else(Outcome::Failed, store::Asking::wait)
+        };
+        let status = match outcome {
+            Outcome::Completed => Status::Installed,
+            Outcome::Canceled => Status::Found { problem: None },
+            Outcome::Failed(reason) => Status::Found {
+                problem: Some(reason),
             },
-        );
-        match update.install() {
-            Outcome::Completed => self.show(app, Status::Installed { version }),
-            Outcome::Canceled | Outcome::Failed(_) => {
-                self.show(app, Status::Found { version });
-                self.leave_to_user(app, &update);
-            }
-        }
-    }
-
-    fn leave_to_user(&self, app: &AppHandle, update: &Update) {
-        self.with(|state| state.left_to_user = Some(update.version.clone()));
-        overlay::say(app, "更新があります");
-    }
-
-    /// 答えを待っているものがなく、利用者が帯も設定も開いていないか。
-    fn is_quiet(&self, app: &AppHandle) -> bool {
-        !self.with(|state| state.waiting)
-            && !app.state::<overlay::Overlays>().is_any_open()
-            && app.get_webview_window(crate::SETTINGS).is_none()
-    }
-
-    /// 利用者が押した時に、Store の確認の画面を出して入れる。終わるまで戻らない。
-    pub fn install_now(&self, app: &AppHandle, owner: &tauri::WebviewWindow) -> Result<(), String> {
-        let update = self
-            .with(|state| state.found.clone())
-            .ok_or("更新が見つかりません")?;
-        let version = update.version.clone();
-        self.show(
-            app,
-            Status::Installing {
-                version: version.clone(),
-            },
-        );
-        let asking = ask(app, owner, update);
-        match asking.map(store::Asking::wait) {
-            Ok(Outcome::Completed) => self.show(app, Status::Installed { version }),
-            Ok(Outcome::Canceled) => self.show(app, Status::Found { version }),
-            Ok(Outcome::Failed(reason)) | Err(reason) => {
-                self.show(app, Status::Found { version });
-                return Err(reason);
-            }
-        }
-        Ok(())
+        };
+        self.show(app, status);
     }
 }
 
@@ -273,7 +251,7 @@ pub fn follow(app: &AppHandle) {
         loop {
             thread::sleep(LOOK_EVERY);
             let settings = app.state::<settings::Store>().get();
-            if !settings.auto_update {
+            if !settings.auto_check {
                 continue;
             }
             let updates = app.state::<Updates>();
@@ -288,8 +266,9 @@ pub fn follow(app: &AppHandle) {
             };
             if is_due(checked_at, every, SystemTime::now()) {
                 updates.check(&app);
+                updates.with(|state| state.told = false);
             }
-            updates.install_quietly(&app);
+            updates.prepare(&app);
         }
     });
 }

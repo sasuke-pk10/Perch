@@ -14,12 +14,12 @@ export interface Settings {
   volume: number;
   projects: ProjectName[];
   everyMonitor: boolean;
-  autoUpdate: boolean;
+  autoCheck: boolean;
   checkEvery: 'sixHours' | 'day' | 'week';
 }
 export type UpdateReport = { current: string; checkedAt: number | null } & (
-  | { state: 'notChecked' | 'notFromStore' | 'checking' | 'latest' }
-  | { state: 'found' | 'installing' | 'installed'; version: string }
+  | { state: 'notChecked' | 'notFromStore' | 'checking' | 'latest' | 'installing' | 'installed' }
+  | { state: 'found'; problem: string | null }
   | { state: 'failed'; reason: string }
 );
 export interface Anchor {

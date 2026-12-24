@@ -12,14 +12,20 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindo
 pub const MAIN: &str = "overlay";
 
 #[derive(Default)]
-pub struct State {
+struct State {
     anchor: Option<Anchor>,
     /// 窓の左上を原点とする、見えている部分。
     parts: Vec<Rect>,
     open: bool,
-    /// 入力欄を使う前に作業していた窓。
+}
+
+/// 入力の受け取り先は、窓をいくつ重ねていても1つしかない。
+#[derive(Default)]
+struct Focus {
+    /// 入力を受け取っている帯の、窓の名前。
+    holder: Option<String>,
+    /// 入力を受け取る前に作業していた窓。
     before: Option<Window>,
-    focused: bool,
 }
 
 #[cfg(windows)]
@@ -35,9 +41,12 @@ impl State {
     }
 }
 
-/// モニターごとの窓の状態。窓の名前で引く。
 #[derive(Default)]
-pub struct Overlays(Mutex<HashMap<String, State>>);
+pub struct Overlays {
+    /// モニターごとの窓の状態。窓の名前で引く。
+    states: Mutex<HashMap<String, State>>,
+    focus: Mutex<Focus>,
+}
 
 pub fn build(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
     WebviewWindowBuilder::new(app, label, WebviewUrl::App("overlay.html".into()))
@@ -61,7 +70,7 @@ pub fn say(app: &AppHandle, words: &str) {
 
 impl Overlays {
     fn all<T>(&self, change: impl FnOnce(&mut HashMap<String, State>) -> T) -> T {
-        change(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
+        change(&mut self.states.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     fn with<T>(&self, label: &str, change: impl FnOnce(&mut State) -> T) -> T {
@@ -72,11 +81,6 @@ impl Overlays {
         self.with(window.label(), |state| state.anchor)
     }
 
-    /// どれかのモニターで、一覧か Peek が開いているか。
-    pub fn is_any_open(&self) -> bool {
-        self.all(|all| all.values().any(|state| state.open))
-    }
-
     /// 画面で描いている部分が変わった。`open` は、一覧か Peek が開いているか。
     pub fn shape(&self, window: &WebviewWindow, parts: Vec<Rect>, open: bool) {
         apply_shape(window, &parts);
@@ -85,31 +89,46 @@ impl Overlays {
         });
     }
 
-    pub fn take_focus(&self, window: &WebviewWindow) {
+    fn focus<T>(&self, change: impl FnOnce(&mut Focus) -> T) -> T {
+        change(&mut self.focus.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// メインの帯が見えていて、ひとこと知らせられるか。
+    pub fn can_say(&self) -> bool {
+        self.with(MAIN, |state| {
+            !state.open && state.anchor.is_some_and(|anchor| !anchor.covered)
+        })
+    }
+
+    /// 前からこの窓で入力していたら true。
+    pub fn take_focus(&self, window: &WebviewWindow) -> bool {
         let front = desktop::front_window();
-        self.with(window.label(), |state| {
-            state.focused = true;
-            state.before = front.or(state.before);
+        let held = self.focus(|focus| {
+            let last = focus.holder.replace(window.label().to_owned());
+            let held = front.is_none() && last.as_deref() == Some(window.label());
+            focus.before = front.or(focus.before);
+            held
         });
         accept_focus(window, true);
         let _ = window.set_focus();
+        held
     }
 
     /// 別の窓を開くので、作業していた窓へは戻さない。
     pub fn forget_focus(&self) {
-        self.all(|all| all.values_mut().for_each(|state| state.before = None));
+        self.focus(|focus| focus.before = None);
     }
 
-    /// 入力を終えたら、作業していた窓へ戻す。
+    /// 入力を終えたら、作業していた窓へ戻す。ほかの帯へ入力が移った後なら、何もしない。
     pub fn return_focus(&self, window: &WebviewWindow) {
-        let (focused, before) = self.with(window.label(), |state| {
-            (std::mem::take(&mut state.focused), state.before.take())
+        let before = self.focus(|focus| {
+            focus.holder.take_if(|holder| holder == window.label())?;
+            focus.before.take()
         });
         accept_focus(window, false);
         // 利用者が自分で別の窓へ移っていれば、引き戻さない。
-        if focused
+        if let Some(before) = before
             && desktop::front_window().is_none()
-            && let Some(before) = before
         {
             desktop::raise(before);
         }

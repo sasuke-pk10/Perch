@@ -3,7 +3,6 @@
 use std::ffi::c_void;
 
 use windows::{
-    ApplicationModel::Package,
     Services::Store::{
         StoreContext, StorePackageUpdate, StorePackageUpdateResult, StorePackageUpdateState,
         StorePackageUpdateStatus,
@@ -19,11 +18,9 @@ use crate::desktop::package_family;
 
 type Operation = IAsyncOperationWithProgress<StorePackageUpdateResult, StorePackageUpdateStatus>;
 
+/// 版の番号は持たない。Store が教えるのは、いま入っている版の番号とみられる。
 #[derive(Clone)]
-pub struct Update {
-    pub version: String,
-    packages: Vec<StorePackageUpdate>,
-}
+pub struct Update(Vec<StorePackageUpdate>);
 
 /// Store の確認の画面を出している途中。
 pub struct Asking(Operation);
@@ -42,24 +39,12 @@ fn look() -> WindowsResult<Option<Update>> {
         .GetAppAndOptionalStorePackageUpdatesAsync()?
         .join()?;
     let packages: Vec<StorePackageUpdate> = updates.into_iter().collect();
-    let Some(first) = packages.first() else {
-        return Ok(None);
-    };
-    let version = version_of(&first.Package()?)?;
-    Ok(Some(Update { version, packages }))
-}
-
-fn version_of(package: &Package) -> WindowsResult<String> {
-    let version = package.Id()?.Version()?;
-    Ok(format!(
-        "{}.{}.{}",
-        version.Major, version.Minor, version.Build
-    ))
+    Ok((!packages.is_empty()).then_some(Update(packages)))
 }
 
 impl Update {
     fn packages(&self) -> IIterable<StorePackageUpdate> {
-        let packages: Vec<_> = self.packages.iter().cloned().map(Some).collect();
+        let packages: Vec<_> = self.0.iter().cloned().map(Some).collect();
         packages.into()
     }
 

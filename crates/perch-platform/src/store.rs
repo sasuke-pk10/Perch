@@ -11,7 +11,7 @@ pub use system::*;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
-    /// 入れ終えた。ふつうはこれを受け取る前に、アプリが閉じられる。
+    /// 頼んだことを終えた。入れる時は、ふつうはこれを受け取る前に、アプリが閉じられる。
     Completed,
     Canceled,
     Failed(String),
