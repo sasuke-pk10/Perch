@@ -1,5 +1,5 @@
 {
   "identifier": "default",
-  "windows": ["overlay", "settings"],
+  "windows": ["overlay", "overlay-*", "settings"],
   "permissions": ["core:event:default"]
 }

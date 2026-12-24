@@ -151,4 +151,7 @@ jobs:
       - run: python packaging/msix/build.py perch Perch.msix
         env:
           PYTHONUTF8: 1
+      - run: pip install playwright
       - run: ./tests/windows/msix.ps1
+        env:
+          PYTHONUTF8: 1

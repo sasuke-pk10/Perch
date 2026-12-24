@@ -4,6 +4,7 @@
 
 mod overlay;
 mod settings;
+mod updates;
 
 use std::{
     collections::HashMap,
@@ -11,7 +12,7 @@ use std::{
     sync::{Mutex, PoisonError},
 };
 
-use overlay::Overlay;
+use overlay::Overlays;
 use perch_platform::{
     desktop::{self, Anchor, Rect, Window},
     hub::{Hub, ToUi},
@@ -21,10 +22,11 @@ use perch_platform::{
 use perch_proto::{AgentMessage, Session, UiMessage};
 use settings::{Settings, Store};
 use tauri::{
-    AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry,
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
 };
+use updates::{Report, Updates};
 
 const SETTINGS: &str = "settings";
 
@@ -98,32 +100,70 @@ fn attach(link: State<'_, Link>) {
 }
 
 #[tauri::command]
-fn send(message: UiMessage, link: State<'_, Link>, places: State<'_, Places>) -> bool {
+fn send(
+    app: AppHandle,
+    message: UiMessage,
+    link: State<'_, Link>,
+    places: State<'_, Places>,
+) -> bool {
     if let UiMessage::Jump { session_id } = &message {
         return places.jump(session_id);
+    }
+    if let UiMessage::Reply { .. } = &message {
+        // ほかのモニターの帯にも、同じ項目へ答えたことを伝える。
+        let _ = app.emit("replied", &message);
     }
     link.send(message);
     true
 }
 
 #[tauri::command]
-fn anchor(overlay: State<'_, Overlay>) -> Option<Anchor> {
-    overlay.anchor()
+fn anchor(window: WebviewWindow, overlay: State<'_, Overlays>) -> Option<Anchor> {
+    overlay.anchor(&window)
 }
 
 #[tauri::command]
-fn shape(window: WebviewWindow, overlay: State<'_, Overlay>, parts: Vec<Rect>, open: bool) {
+fn shape(window: WebviewWindow, overlay: State<'_, Overlays>, parts: Vec<Rect>, open: bool) {
     overlay.shape(&window, parts, open);
 }
 
 #[tauri::command]
-fn take_focus(window: WebviewWindow, overlay: State<'_, Overlay>) {
+fn take_focus(window: WebviewWindow, overlay: State<'_, Overlays>) {
     overlay.take_focus(&window);
 }
 
 #[tauri::command]
-fn return_focus(window: WebviewWindow, overlay: State<'_, Overlay>) {
+fn return_focus(window: WebviewWindow, overlay: State<'_, Overlays>) {
     overlay.return_focus(&window);
+}
+
+/// 帯を右クリックした時のメニュー。閉じるまで戻らない。
+#[tauri::command(async)]
+fn open_menu(window: WebviewWindow, overlay: State<'_, Overlays>, menu: State<'_, Menu<Wry>>) {
+    overlay.take_focus(&window);
+    let _ = window.popup_menu(&*menu);
+    // 選んだ項目は、メニューが閉じた少し後に届く。
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    overlay.return_focus(&window);
+}
+
+#[tauri::command]
+fn updates(updates: State<'_, Updates>) -> Report {
+    updates.report()
+}
+
+#[tauri::command(async)]
+fn check_updates(app: AppHandle, updates: State<'_, Updates>) {
+    updates.check(&app);
+}
+
+#[tauri::command(async)]
+fn install_update(
+    app: AppHandle,
+    window: WebviewWindow,
+    updates: State<'_, Updates>,
+) -> Result<(), String> {
+    updates.install_now(&app, &window)
 }
 
 /// CLI の出力に含まれるリンクなので、ブラウザで開くもの以外は通さない。
@@ -186,26 +226,39 @@ fn remove(wsl: State<'_, Wsl>, name: String) -> Result<(), String> {
     wsl.remove(&name).map_err(|error| error.to_string())
 }
 
-fn open_settings(app: &AppHandle) {
+/// `section` は、開いた時に見せたい場所。
+fn open_settings(app: &AppHandle, section: &str) {
     if let Some(window) = app.get_webview_window(SETTINGS) {
+        let _ = app.emit_to(SETTINGS, "section", section);
         let _ = window.unminimize();
         let _ = window.set_focus();
         return;
     }
-    let _ = WebviewWindowBuilder::new(app, SETTINGS, WebviewUrl::App("settings.html".into()))
-        .title("Perchlet の設定")
-        .inner_size(560.0, 640.0)
-        .min_inner_size(420.0, 420.0)
-        .build();
+    let _ = WebviewWindowBuilder::new(
+        app,
+        SETTINGS,
+        WebviewUrl::App(format!("settings.html#{section}").into()),
+    )
+    .title("Perchlet の設定")
+    .inner_size(560.0, 640.0)
+    .min_inner_size(420.0, 420.0)
+    .build();
+}
+
+/// 窓を作る処理は、メニューの知らせを受けたスレッドの上では待ち合わせで固まることがある。
+fn later(app: &AppHandle, run: impl FnOnce(&AppHandle) + Send + 'static) {
+    app.state::<Overlays>().forget_focus();
+    let app = app.clone();
+    std::thread::spawn(move || run(&app));
 }
 
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            open_settings(app);
+            open_settings(app, "");
         }))
         .plugin(tauri_plugin_opener::init())
-        .manage(Overlay::default())
+        .manage(Overlays::default())
         .manage(Places::default())
         .invoke_handler(tauri::generate_handler![
             attach,
@@ -214,6 +267,7 @@ fn main() {
             shape,
             take_focus,
             return_focus,
+            open_menu,
             open_link,
             settings,
             save_settings,
@@ -223,10 +277,16 @@ fn main() {
             remove,
             hook_change,
             set_hooks,
+            updates,
+            check_updates,
+            install_update,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
-            let store = Store::open(app.path().app_config_dir()?.join("settings.json"));
+            desktop::reopen_after_update();
+            let config = app.path().app_config_dir()?;
+            app.manage(Updates::new(config.join("update-checked")));
+            let store = Store::open(config.join("settings.json"));
             let first_time = store.is_new();
             if first_time {
                 // 何も変えなくても、次からは設定の画面を開かない。
@@ -252,39 +312,39 @@ fn main() {
             app.manage(wsl.clone());
             let link = link::start(wsl, wake, move |hub, message| {
                 handle.state::<Places>().note(hub, &message);
-                let _ = handle.emit_to(overlay::LABEL, "agent", message);
+                handle.state::<Updates>().note(hub);
+                let _ = handle.emit("agent", message);
             })?;
             app.manage(link);
 
-            WebviewWindowBuilder::new(app, overlay::LABEL, WebviewUrl::App("overlay.html".into()))
-                .title("Perchlet")
-                .decorations(false)
-                .transparent(true)
-                .shadow(false)
-                .resizable(false)
-                .minimizable(false)
-                .skip_taskbar(true)
-                .always_on_top(true)
-                .focused(false)
-                .visible(false)
-                .build()?;
+            overlay::build(app.handle(), overlay::MAIN)?;
             overlay::follow(app.handle());
+            updates::follow(app.handle());
 
             let open = MenuItem::with_id(app, "settings", "設定", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Perchlet を終了", true, None::<&str>)?;
+            let update = MenuItem::with_id(app, "update", "更新を確認", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open, &update, &quit])?;
+            // 帯の右クリックでも、同じものを出す。
+            app.manage(menu.clone());
             let mut tray = TrayIconBuilder::new()
                 .tooltip("Perchlet")
-                .menu(&Menu::with_items(app, &[&open, &quit])?)
+                .menu(&menu)
                 .on_menu_event(|app, event| match event.id().as_ref() {
-                    "settings" => open_settings(app),
-                    _ => app.exit(0),
+                    "settings" => later(app, |app| open_settings(app, "")),
+                    "update" => later(app, |app| {
+                        open_settings(app, "update");
+                        app.state::<Updates>().check(app);
+                    }),
+                    "quit" => app.exit(0),
+                    _ => {}
                 });
             if let Some(icon) = app.default_window_icon() {
                 tray = tray.icon(icon.clone());
             }
             tray.build(app)?;
             if first_time {
-                open_settings(app.handle());
+                open_settings(app.handle(), "");
             }
             Ok(())
         })

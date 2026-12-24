@@ -1,22 +1,33 @@
 <script lang="ts">
   import { flip } from 'svelte/animate';
   import { needsAnswer, pendingItems, type Inbox } from '../inbox/inbox';
+  import type { Session } from '../inbox/protocol';
   import Bird from './Bird.svelte';
+  import { alight } from './motion';
 
   interface Props {
     inbox: Inbox;
     colors: Record<string, string>;
     label: string;
     floating: boolean;
+    quiet: boolean;
     expanded: boolean;
     speed: number;
     look: 'bird' | 'dot';
     onclick: () => void;
+    onmenu: () => void;
   }
-  let { inbox, colors, label, floating, expanded, speed, look, onclick }: Props = $props();
+  let { inbox, colors, label, floating, quiet, expanded, speed, look, onclick, onmenu }: Props = $props();
 
   const pending = $derived(pendingItems(inbox));
   const calling = $derived(pending.some((item) => needsAnswer(item.kind)));
+  /** 静かな帯でいつも眠っている鳥。どのエージェントでもない。 */
+  const KEEPER = 'keeper';
+  const seats = $derived.by((): Pick<Session, 'id' | 'project' | 'activity'>[] => {
+    if (!quiet) return inbox.sessions;
+    const callers = inbox.sessions.filter(({ id }) => pending.some((item) => item.sessionId === id));
+    return [{ id: KEEPER, project: '', activity: callers.length > 0 ? 'working' : 'idle' }, ...callers];
+  });
   const lost = $derived(inbox.connection === 'lost');
   let labelWidth = $state(0);
   let shown = $state('');
@@ -30,14 +41,20 @@
   aria-expanded={expanded}
   aria-label="Perchlet 稼働 {inbox.sessions.length}、未処理 {pending.length}{lost ? '、切断中' : ''}"
   {onclick}
+  oncontextmenu={(event) => {
+    event.preventDefault();
+    onmenu();
+  }}
 >
   <span class="call" style:width="{label ? labelWidth : 0}px">
     <span class="words" bind:clientWidth={labelWidth}>{shown}</span>
   </span>
   <span class={['wire', { lost }]}>
-    {#each inbox.sessions as session (session.id)}
-      <span class={['seat', { roomy: session.activity === 'waiting' || session.activity === 'failed' }]} animate:flip={{ duration: 260 * speed }}>
-        <Bird color={colors[session.project]!} activity={session.activity} {look} offline={lost} size={17} />
+    {#each seats as session (session.id)}
+      <span class={['seat', { roomy: session.activity === 'waiting' || session.activity === 'failed' }]} animate:flip={{ duration: 260 * speed }}
+        transition:alight={{ duration: quiet ? 520 * speed : 0 }}
+      >
+        <Bird color={colors[session.project] ?? 'var(--wire)'} activity={session.activity} {look} offline={lost} size={17} />
       </span>
     {:else}
       <span class="empty"></span>

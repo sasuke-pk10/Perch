@@ -29,7 +29,7 @@ export function trackShape(root: HTMLElement, shape: Host['shape']): () => void 
   }
   function tell(parts: Record<string, Part>) {
     const open = 'list' in parts || 'peek' in parts;
-    const next = JSON.stringify([parts, open]);
+    const next = JSON.stringify([parts, open, devicePixelRatio]);
     if (next === last) return;
     last = next;
     shape(Object.values(parts), open);

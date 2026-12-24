@@ -13,6 +13,8 @@
   --call: #c2500f;
   --call-wash: #fbe3d4;
   --fault: #b3263a;
+  --chosen: #1b7f4b;
+  --chosen-wash: #d6eadf;
   --shade: 0 1px 1px rgb(20 40 50 / 8%), 0 18px 48px -12px rgb(20 40 50 / 32%);
 
   --ui: 'BIZ UDPGothic', 'Yu Gothic UI', 'Hiragino Sans', sans-serif;
@@ -32,6 +34,8 @@
   --call: #ff9d5c;
   --call-wash: #46301f;
   --fault: #ff8593;
+  --chosen: #6fd49b;
+  --chosen-wash: #1f3d30;
   --shade: 0 0 0 1px rgb(255 255 255 / 7%), 0 18px 48px -10px rgb(0 0 0 / 65%);
 }
 .perch *,

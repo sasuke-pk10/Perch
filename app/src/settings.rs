@@ -1,6 +1,6 @@
 //! 利用者の設定。アプリ専用のフォルダーに1つの JSON で置く。
 
-use std::{fs, io, path::PathBuf, sync::Mutex};
+use std::{fs, io, path::PathBuf, sync::Mutex, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
@@ -11,6 +11,30 @@ pub struct Settings {
     pub look: String,
     pub volume: f64,
     pub projects: Vec<ProjectName>,
+    /// メイン以外のモニターのタスクバーにも帯を出す。
+    pub every_monitor: bool,
+    pub auto_update: bool,
+    pub check_every: CheckEvery,
+}
+
+/// 自動更新で、新しい版を探す間隔。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CheckEvery {
+    SixHours,
+    Day,
+    Week,
+}
+
+impl CheckEvery {
+    pub fn period(self) -> Duration {
+        let hours = match self {
+            Self::SixHours => 6,
+            Self::Day => 24,
+            Self::Week => 24 * 7,
+        };
+        Duration::from_secs(hours * 60 * 60)
+    }
 }
 
 /// このフォルダーとその中で起動した CLI に、名前を付ける。
@@ -27,6 +51,9 @@ impl Default for Settings {
             look: "bird".into(),
             volume: 0.5,
             projects: Vec::new(),
+            every_monitor: true,
+            auto_update: true,
+            check_every: CheckEvery::Day,
         }
     }
 }
@@ -91,6 +118,15 @@ mod tests {
         assert_eq!(Store::open(path.clone()).get(), settings);
         fs::write(&path, r#"{"volume":0.2}"#).unwrap();
         assert_eq!(Store::open(path.clone()).get().look, "bird");
+        // 1.0.0 で保存した設定は、足した項目だけを既定値で補う。
+        fs::write(
+            &path,
+            r#"{"look":"dot","volume":0.2,"projects":[{"folder":"~/a","name":"A"}]}"#,
+        )
+        .unwrap();
+        let old = Store::open(path.clone()).get();
+        assert_eq!((old.look.as_str(), old.projects.len()), ("dot", 1));
+        assert!(old.every_monitor && old.auto_update);
         fs::write(&path, "壊れた").unwrap();
         assert_eq!(Store::open(path.clone()).get(), Settings::default());
         fs::remove_file(path).unwrap();

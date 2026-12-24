@@ -12,6 +12,7 @@
   let look = $state<'bird' | 'dot'>('bird');
   let speed = $state(1);
   let volume = $state(0.5);
+  let second = $state(true);
   let delay = $state(0);
   let outcome = $state<DeliveryOutcome>('delivered');
   let log = $state<string[]>([]);
@@ -84,6 +85,7 @@
         <button onclick={() => chirp('done', volume)}>完了の音</button>
         <button onclick={() => chirp('error', volume)}>エラーの音</button>
       </div>
+      <label class="check"><input type="checkbox" bind:checked={second} />2つ目のモニター</label>
       <label>見た目
         <select bind:value={look}><option value="bird">鳥</option><option value="dot">ポッチ</option></select>
       </label>
@@ -107,6 +109,18 @@
         {#each log as line}<p>{line}</p>{:else}<p>まだありません</p>{/each}
       </div>
     </div>
+    {#if second}
+      <div class="second">
+        <p>2つ目のモニター</p>
+        <div class="taskbar">
+          <div class="apps" aria-hidden="true">{#each { length: 3 } as _, index (index)}<i></i>{/each}</div>
+          <div class="tray">
+            <Perch link={agent} {host} {theme} {look} {speed} volume={0} quiet />
+            <span aria-hidden="true">{clock}</span>
+          </div>
+        </div>
+      </div>
+    {/if}
     {#if jumped}<p class="jumped" role="status">{jumped}を前面に出しました</p>{/if}
   </main>
 
@@ -203,13 +217,39 @@
   }
   main {
     position: relative;
+    display: flex;
+    gap: 36px;
     min-width: 0;
     padding: 36px 48px;
+  }
+  /* transform があると、中の position: fixed がこの枠に収まる。 */
+  .second {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    justify-content: space-between;
+    width: 540px;
+    border: 8px solid #20292e;
+    border-radius: 10px;
+    background: linear-gradient(#9fb9c6, #d5dfe0);
+    transform: translateZ(0);
+  }
+  [data-theme='dark'] .second {
+    background: linear-gradient(#131d26, #2c3c47);
+  }
+  .second p {
+    margin: 0;
+    padding: 10px 14px;
+    color: var(--mute);
+  }
+  .second .taskbar {
+    height: 48px;
   }
   .window {
     display: flex;
     flex-direction: column;
-    height: 100%;
+    flex: 1;
+    min-width: 0;
     max-width: 860px;
     background: var(--face);
     border-radius: 8px;
@@ -284,6 +324,9 @@
     }
     main {
       padding: 12px;
+    }
+    .second {
+      display: none;
     }
     .apps {
       display: none;

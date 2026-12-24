@@ -1,13 +1,13 @@
 import {
   PROTOCOL_VERSION,
   type AgentMessage,
-  type Answer,
   type DeliveryOutcome,
   type Item,
   type Session,
   type UiMessage,
 } from '../inbox/protocol';
 import type { Link, LinkHandlers } from '../overlay/link';
+import { answerText } from '../overlay/wording';
 import { firstSessions, type Scenario } from './scenarios';
 
 /** WSL 側の perch の代役。返答の届き方を外から選べる。 */
@@ -17,7 +17,7 @@ export class MockAgent implements Link {
   onjump: (session: Session) => void = () => {};
   #sessions = new Map<string, Session>();
   #items = new Map<string, Item>();
-  #handlers: LinkHandlers | undefined;
+  #listeners = new Set<LinkHandlers>();
   #online = true;
   #serial = 0;
 
@@ -26,9 +26,9 @@ export class MockAgent implements Link {
   }
 
   listen(handlers: LinkHandlers) {
-    this.#handlers = handlers;
+    this.#listeners.add(handlers);
     this.#sendSnapshot();
-    return () => (this.#handlers = undefined);
+    return () => void this.#listeners.delete(handlers);
   }
 
   send(message: UiMessage) {
@@ -47,13 +47,14 @@ export class MockAgent implements Link {
       return;
     }
     const { itemId, replyId, answer } = message;
+    this.#listeners.forEach((listener) => listener.replied?.({ itemId, replyId, answer }));
     const item = this.#items.get(itemId);
     if (!item || !this.#online) return;
     const { outcome } = this;
     setTimeout(() => {
       this.#emit({ type: 'delivery', replyId, itemId, outcome });
       if (outcome === 'draftInTerminal' || outcome === 'notWritten') return;
-      this.onlog(`${this.#sessions.get(item.sessionId)?.project} ← ${describe(item, answer)}`);
+      this.onlog(`${this.#sessions.get(item.sessionId)?.project} ← ${answerText(item, answer)}`);
       if (outcome !== 'delivered') return;
       if (answer.type !== 'key') this.#settle(item);
       else if (answer.key === 'enter' || answer.key === 'escape') this.#settle(item, 200);
@@ -90,7 +91,7 @@ export class MockAgent implements Link {
   setOnline(online: boolean) {
     this.#online = online;
     if (online) this.#sendSnapshot();
-    else this.#handlers?.lost();
+    else this.#listeners.forEach((listener) => listener.lost());
   }
 
   reset() {
@@ -149,25 +150,6 @@ export class MockAgent implements Link {
     });
   }
   #emit(message: AgentMessage) {
-    if (this.#online) this.#handlers?.message(message);
-  }
-}
-
-function describe(item: Item, answer: Answer): string {
-  switch (answer.type) {
-    case 'text':
-      return answer.text;
-    case 'key':
-      return `[${answer.key}]`;
-    case 'decision':
-      return (answer.approve ? '承認' : '拒否') + (answer.feedback ? `: ${answer.feedback}` : '');
-    case 'selections':
-      return answer.selections
-        .map((selection, index) => {
-          const options = item.kind === 'question' ? (item.questions[index]?.options ?? []) : [];
-          const labels = selection.optionIndexes.map((option) => options[option]?.label ?? '');
-          return [...labels, ...(selection.text ? [selection.text] : [])].join('、');
-        })
-        .join(' / ');
+    if (this.#online) this.#listeners.forEach((listener) => listener.message(message));
   }
 }

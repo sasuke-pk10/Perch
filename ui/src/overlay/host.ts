@@ -16,6 +16,10 @@ export interface Host {
   returnFocus(): void;
   openLink(url: string): void;
   onClickOutside(handler: () => void): () => void;
+  /** 帯を右クリックした時のメニューを出す。 */
+  openMenu(): void;
+  /** 帯を伸ばして知らせたい、ひとことが届いた。 */
+  onSay(handler: (words: string) => void): () => void;
   /** 見えている部分が変わった。`open` は、一覧か Peek が開いているか。 */
   shape(parts: Part[], open: boolean): void;
 }
@@ -43,6 +47,8 @@ export function browserHost(): Host {
       window.addEventListener('pointerdown', listener);
       return () => window.removeEventListener('pointerdown', listener);
     },
+    openMenu() {},
+    onSay: () => () => {},
     shape() {},
   };
 }

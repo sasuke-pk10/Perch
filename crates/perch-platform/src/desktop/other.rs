@@ -31,6 +31,8 @@ pub fn find_window(_word: &str) -> Option<Window> {
     None
 }
 
+pub fn reopen_after_update() {}
+
 pub fn package_family() -> Option<String> {
     None
 }

@@ -1,8 +1,9 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import Bird from '../overlay/Bird.svelte';
   import { chirp } from '../overlay/sound';
   import '../overlay/tokens.css';
-  import { addedLines, app, type Distribution, type HookChange, type Settings } from './app';
+  import { addedLines, app, type Distribution, type HookChange, type Settings, type UpdateReport } from './app';
 
   let { first }: { first: Settings } = $props();
   // svelte-ignore state_referenced_locally
@@ -85,6 +86,51 @@
     busy = '';
   }
   void look();
+
+  let update = $state.raw<UpdateReport>();
+  let updateNote = $state('');
+  const updateWords = $derived.by(() => {
+    switch (update?.state) {
+      case 'notFromStore':
+        return 'Microsoft Store から入れたものではないので、ここからは更新できません。';
+      case 'checking':
+        return '確かめています…';
+      case 'latest':
+        return '最新の版です。';
+      case 'found':
+        return `${update.version} に更新できます。`;
+      case 'installing':
+        return `${update.version} を入れています。終わると、Perchlet は開き直されます。`;
+      case 'installed':
+        return `${update.version} を入れました。次に起動した時から使えます。`;
+      case 'failed':
+        return `確かめられませんでした。しばらくしてから、もう一度試してください。（${update.reason}）`;
+      default:
+        return '';
+    }
+  });
+  const checkedAt = $derived(
+    update?.checkedAt
+      ? new Date(update.checkedAt).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+      : undefined,
+  );
+  async function installUpdate() {
+    updateNote = '';
+    try {
+      await app.installUpdate();
+    } catch (error) {
+      updateNote = `更新できませんでした。${error}`;
+    }
+  }
+  onMount(() => {
+    const show = (id: string) => id && document.getElementById(id)?.scrollIntoView();
+    const stops = [app.onUpdates((next) => (update = next)), app.onSection(show)];
+    void app.updates().then((next) => {
+      update ??= next;
+      show(location.hash.slice(1));
+    });
+    return () => stops.forEach((stop) => void stop.then((off) => off()));
+  });
 </script>
 
 <main class="perch" data-theme={theme}>
@@ -174,6 +220,13 @@
         <output>{settings.volume === 0 ? '消音' : `${Math.round(settings.volume * 100)}%`}</output>
       </label>
     </div>
+    <div class="row">
+      <label class="switch">
+        <input type="checkbox" bind:checked={settings.everyMonitor} onchange={save} />
+        メイン以外のモニターにも出す
+      </label>
+      <p class="need">ほかのモニターでは鳥が1羽だけ眠っていて、質問や完了が届くと、呼んだ鳥がとまりに来ます。Windows の設定で、そのモニターにタスクバーを出している必要があります。</p>
+    </div>
   </section>
 
   <section>
@@ -193,6 +246,37 @@
       </div>
     {/each}
     <button class="act" onclick={() => settings.projects.push({ folder: '', name: '' })}>名前を付ける</button>
+  </section>
+  <section id="update">
+    <h1>更新</h1>
+    <div class="row">
+      <div>
+        <b>{update?.current ?? ''}</b>
+        <span class="soft" role="status">{updateWords}</span>
+      </div>
+      {#if update?.state === 'found'}
+        <button class="act main" onclick={installUpdate}>更新する</button>
+      {:else if update && update.state !== 'notFromStore'}
+        <button class="act" disabled={update.state === 'checking' || update.state === 'installing'} onclick={app.checkUpdates}>更新を確認</button>
+      {/if}
+      {#if checkedAt}<p class="need">最後に確かめた時刻: {checkedAt}</p>{/if}
+      {#if updateNote}<p class="note" role="alert">{updateNote}</p>{/if}
+    </div>
+    <div class="row">
+      <label class="switch">
+        <input type="checkbox" bind:checked={settings.autoUpdate} onchange={save} />
+        自動で更新する
+      </label>
+      <label class="every">
+        確かめる間隔
+        <select bind:value={settings.checkEvery} disabled={!settings.autoUpdate} onchange={save}>
+          <option value="sixHours">6時間ごと</option>
+          <option value="day">毎日</option>
+          <option value="week">毎週</option>
+        </select>
+      </label>
+      <p class="need">溜まっている質問や完了がなく、一覧も設定も閉じている時に入れて、開き直します。Store の自動更新を切っている時と、従量制の回線では、勝手に入れずに知らせます。</p>
+    </div>
   </section>
   {#if problem}<p class="note" role="alert">{problem}</p>{/if}
 </main>
@@ -247,6 +331,29 @@
   }
   .need + .need {
     margin-top: 6px;
+  }
+  .switch,
+  .every {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+  .switch {
+    flex: 1;
+  }
+  .switch input {
+    accent-color: var(--ink);
+  }
+  select {
+    padding: 5px 8px;
+    font: inherit;
+    color: inherit;
+    background: var(--sky);
+    border: 1px solid var(--wire);
+    border-radius: 7px;
+  }
+  select:disabled {
+    opacity: 0.45;
   }
   .caller {
     padding: 4px 0 4px 16px;

@@ -1,5 +1,5 @@
 import { needsAnswer, type Delivery } from '../inbox/inbox';
-import type { Cli, Item, ItemKind, Session } from '../inbox/protocol';
+import type { Answer, Cli, Item, ItemKind, Session } from '../inbox/protocol';
 
 export const cliName: Record<Cli, string> = {
   claude: 'Claude Code',
@@ -16,6 +16,28 @@ export const kindLabel: Record<ItemKind, string> = {
   done: '完了',
   error: 'エラー停止',
 };
+
+/** 何と答えたかを、選んだ選択肢や押したボタンの言葉で示す。 */
+export function answerText(item: Item, answer: Answer): string {
+  switch (answer.type) {
+    case 'text':
+      return answer.text;
+    case 'key':
+      return `[${answer.key}]`;
+    case 'decision': {
+      const [yes, no] = item.kind === 'plan' ? ['承認', '差し戻し'] : ['許可', '拒否'];
+      return (answer.approve ? yes : no) + (answer.feedback ? `: ${answer.feedback}` : '');
+    }
+    case 'selections':
+      return answer.selections
+        .map(({ optionIndexes, text }, index) => {
+          const options = item.kind === 'question' ? (item.questions[index]?.options ?? []) : [];
+          const labels = optionIndexes.map((option) => options[option]?.label ?? '');
+          return [...labels, ...(text ? [text] : [])].join('、');
+        })
+        .join(' / ');
+  }
+}
 
 export function announcement(items: Item[], projectOf: (item: Item) => string): string {
   const [first] = items;

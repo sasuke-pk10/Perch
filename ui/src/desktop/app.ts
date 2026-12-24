@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import type { AgentMessage, Session, UiMessage } from '../inbox/protocol';
 import type { Host, Part } from '../overlay/host';
 import type { Link } from '../overlay/link';
@@ -12,7 +13,15 @@ export interface Settings {
   look: 'bird' | 'dot';
   volume: number;
   projects: ProjectName[];
+  everyMonitor: boolean;
+  autoUpdate: boolean;
+  checkEvery: 'sixHours' | 'day' | 'week';
 }
+export type UpdateReport = { current: string; checkedAt: number | null } & (
+  | { state: 'notChecked' | 'notFromStore' | 'checking' | 'latest' }
+  | { state: 'found' | 'installing' | 'installed'; version: string }
+  | { state: 'failed'; reason: string }
+);
 export interface Anchor {
   monitor: Part;
   taskbar: Part;
@@ -31,6 +40,10 @@ export interface HookChange {
   after: string | null;
 }
 
+/** `listen` は、ほかの窓に宛てた知らせも受け取ってしまう。 */
+const listenHere = <T>(event: string, handler: (payload: T) => void) =>
+  getCurrentWebviewWindow().listen<T>(event, ({ payload }) => handler(payload));
+
 export const app = {
   settings: () => invoke<Settings>('settings'),
   saveSettings: (next: Settings) => invoke<void>('save_settings', { next }),
@@ -38,7 +51,15 @@ export const app = {
   anchor: () => invoke<Anchor | null>('anchor'),
   /** 全体を届け直してもらう。 */
   attach: () => invoke<void>('attach'),
-  onAnchor: (handler: (next: Anchor | null) => void) => listen<Anchor | null>('anchor', ({ payload }) => handler(payload)),
+  onAnchor: (handler: (next: Anchor | null) => void) => listenHere('anchor', handler),
+  /** メインのモニターの帯か。 */
+  isMain: () => getCurrentWebviewWindow().label === 'overlay',
+  updates: () => invoke<UpdateReport>('updates'),
+  onUpdates: (handler: (next: UpdateReport) => void) => listen<UpdateReport>('updates', ({ payload }) => handler(payload)),
+  checkUpdates: () => invoke<void>('check_updates'),
+  installUpdate: () => invoke<void>('install_update'),
+  /** 設定の、見せたい場所。 */
+  onSection: (handler: (id: string) => void) => listenHere('section', handler),
   distributions: () => invoke<Distribution[]>('distributions'),
   isInstalled: (name: string) => invoke<boolean>('is_installed', { name }),
   install: (name: string) => invoke<void>('install', { name }),
@@ -82,14 +103,15 @@ export function desktopLink(projects: () => ProjectName[]): Link {
     return message;
   };
   return {
-    listen({ message, lost, unreachable }) {
+    listen({ message, lost, unreachable, replied }) {
       const listening = listen<ToUi>('agent', ({ payload }) => {
         if (payload.type === 'lost') lost();
         else if (payload.type === 'unreachable') unreachable?.(payload.message);
         else message(named(payload.message));
       });
-      void listening.then(app.attach);
-      return () => void listening.then((stop) => stop());
+      const replies = listen<Extract<UiMessage, { type: 'reply' }>>('replied', ({ payload }) => replied?.(payload));
+      void Promise.all([listening, replies]).then(app.attach);
+      return () => [listening, replies].forEach((stop) => void stop.then((off) => off()));
     },
     send: (message: UiMessage) => invoke<boolean>('send', { message }),
   };
@@ -101,7 +123,12 @@ export function desktopHost(): Host {
     returnFocus: () => void invoke('return_focus'),
     openLink: (url) => void invoke('open_link', { url }),
     onClickOutside(handler) {
-      const listening = listen('clicked-outside', handler);
+      const listening = listenHere('clicked-outside', handler);
+      return () => void listening.then((stop) => stop());
+    },
+    openMenu: () => void invoke('open_menu'),
+    onSay(handler) {
+      const listening = listenHere('say', handler);
       return () => void listening.then((stop) => stop());
     },
     shape(parts, open) {

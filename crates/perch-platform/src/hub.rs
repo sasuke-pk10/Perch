@@ -131,6 +131,11 @@ impl Hub {
         }
     }
 
+    /// 溜まっているものが何もないか。
+    pub fn is_empty(&self) -> bool {
+        self.sources.values().all(|source| source.items.is_empty())
+    }
+
     pub fn source_of_item(&self, item_id: &str) -> Option<&str> {
         self.sources
             .iter()

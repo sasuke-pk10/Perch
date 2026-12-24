@@ -2291,6 +2291,8 @@ dependencies = [
  "serde",
  "serde_json",
  "windows",
+ "windows-collections",
+ "windows-future",
 ]
 
 [[package]]

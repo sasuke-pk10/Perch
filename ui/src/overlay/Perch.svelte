@@ -28,8 +28,10 @@
     volume?: number;
     /** タスクバーの上でなく、ほかの窓の上に浮かんでいるか。 */
     floating?: boolean;
+    /** メイン以外のモニターの帯。ふだんは鳥が1羽眠るだけで、用がある時だけ呼んだ鳥がとまりに来る。 */
+    quiet?: boolean;
   }
-  let { link, host, theme = 'light', look = 'bird', speed: chosenSpeed = 1, volume = 0.5, floating = false }: Props = $props();
+  let { link, host, theme = 'light', look = 'bird', speed: chosenSpeed = 1, volume = 0.5, floating = false, quiet = false }: Props = $props();
   // svelte-ignore state_referenced_locally
   provideHost(host);
   const speed = $derived(prefersReducedMotion.current ? 0 : chosenSpeed);
@@ -79,16 +81,21 @@
         if (added.length > 0 && inbox.connection !== 'incompatible') announce(added);
         if (message.type === 'delivery' && message.outcome !== 'delivered') failed(message);
       },
+      replied: ({ replyId, itemId, answer }) => (inbox = replySent(inbox, replyId, itemId, answer)),
       unreachable: (reasons) => (unreachable = reasons),
       lost: () => (inbox = disconnected(inbox)),
     });
     const stopTracking = trackShape(root, host.shape);
     const stopOutside = host.onClickOutside(clickOutside);
+    const stopSaying = host.onSay((words) => {
+      if (!listOpen && !peekItem) say(words);
+    });
     const clock = setInterval(() => (now = Date.now()), 20_000);
     return () => {
       stop();
       stopTracking();
       stopOutside();
+      stopSaying();
       clearInterval(clock);
       clearTimeout(hoverTimer);
       clearTimeout(labelTimer);
@@ -103,6 +110,15 @@
   });
   $effect(() => {
     if (peekItem && !peeking) peekItem = undefined;
+  });
+
+  /** 最後の1件が片付いたら、空の一覧を残さない。何もない時に利用者が開いた一覧は、そのままにする。 */
+  let hadRows = false;
+  $effect(() => {
+    const has = rows.length > 0;
+    const emptied = hadRows && !has && inbox.connection === 'connected';
+    hadRows = has;
+    if (emptied) untrack(() => listOpen && closeList());
   });
 
   function announce(items: Item[]) {
@@ -152,6 +168,11 @@
     hoverTimer = setTimeout(() => {
       if (!pinned && !peekItem && !writing()) closeList();
     }, CLOSE_DELAY);
+  }
+  function openMenu() {
+    clearTimeout(hoverTimer);
+    if (listOpen && !writing()) closeList();
+    host.openMenu();
   }
   function clickBand() {
     if (listOpen && pinned) closeList();
@@ -270,7 +291,7 @@
         {/if}
       </section>
     {/if}
-    <Band {floating} {inbox} {colors} {label} {speed} {look} expanded={listOpen} onclick={clickBand} />
+    <Band {floating} {quiet} {inbox} {colors} {label} {speed} {look} expanded={listOpen} onclick={clickBand} onmenu={openMenu} />
   </div>
   <span class="live" role="status">{label}</span>
   <span class="live">未処理 {pendingCount}</span>

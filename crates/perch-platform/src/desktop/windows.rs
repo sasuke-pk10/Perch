@@ -14,6 +14,9 @@ use windows::{
         },
         Storage::Packaging::Appx::GetCurrentPackageFamilyName,
         System::{
+            Recovery::{
+                RESTART_NO_CRASH, RESTART_NO_HANG, RESTART_NO_REBOOT, RegisterApplicationRestart,
+            },
             Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
             Threading::{AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId},
         },
@@ -29,17 +32,19 @@ use windows::{
                 IsZoomed, MSG, SW_RESTORE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
                 SWP_NOOWNERZORDER, SWP_NOSIZE, SetForegroundWindow, SetWindowLongPtrW,
                 SetWindowPos, ShowWindow, WINEVENT_OUTOFCONTEXT, WS_CAPTION, WS_EX_APPWINDOW,
-                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
             },
         },
     },
-    core::{BOOL, PWSTR, w},
+    core::{BOOL, PCWSTR, PWSTR, w},
 };
 
 use super::{Anchor, Rect, Window};
 
 /// 通知領域の位置が取れない時に空ける幅。倍率100%での値。
 const TRAY: i32 = 240;
+/// メイン以外のタスクバーで、時計と通知のために空ける幅。倍率100%での値。位置を知る手段がない。
+const OTHER_TRAY: i32 = 160;
 const LOOK_EVERY: Duration = Duration::from_millis(250);
 
 /// MSIX として動いている時の、パッケージの名前。そうでなければ None。
@@ -50,6 +55,12 @@ pub fn package_family() -> Option<String> {
         unsafe { GetCurrentPackageFamilyName(&mut length, Some(PWSTR(name.as_mut_ptr()))) };
     (result == ERROR_SUCCESS)
         .then(|| String::from_utf16_lossy(&name[..(length as usize).saturating_sub(1)]))
+}
+
+/// 更新のために閉じられた後、Windows に開き直してもらう。落ちた時や PC を再起動した時は対象にしない。
+pub fn reopen_after_update() {
+    let only_updates = RESTART_NO_CRASH | RESTART_NO_HANG | RESTART_NO_REBOOT;
+    let _ = unsafe { RegisterApplicationRestart(PCWSTR::null(), only_updates) };
 }
 
 impl From<RECT> for Rect {
@@ -73,9 +84,37 @@ fn rect_of(window: HWND) -> Option<Rect> {
     Some(rect.into())
 }
 
-/// Explorer の再起動中など、タスクバーがない間は None。
-pub fn anchor() -> Option<Anchor> {
-    let taskbar = unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.ok()?;
+/// メインのモニターで帯を置く場所。Explorer の再起動中など、タスクバーがない間は None。
+pub fn main_anchor() -> Option<Anchor> {
+    anchor_on(
+        unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.ok()?,
+        TRAY,
+    )
+}
+
+/// ほかのモニターで帯を置く場所。左にあるモニターから並べる。
+pub fn other_anchors() -> Vec<Anchor> {
+    let mut taskbars: Vec<HWND> = Vec::new();
+    while let Ok(next) = unsafe {
+        FindWindowExW(
+            None,
+            taskbars.last().copied(),
+            w!("Shell_SecondaryTrayWnd"),
+            None,
+        )
+    } {
+        taskbars.push(next);
+    }
+    let mut anchors: Vec<Anchor> = taskbars
+        .into_iter()
+        .filter(|taskbar| unsafe { IsWindowVisible(*taskbar) }.as_bool())
+        .filter_map(|taskbar| anchor_on(taskbar, OTHER_TRAY))
+        .collect();
+    anchors.sort_by_key(|anchor| (anchor.monitor.left, anchor.monitor.top));
+    anchors
+}
+
+fn anchor_on(taskbar: HWND, clock: i32) -> Option<Anchor> {
     let rect = rect_of(taskbar)?;
     let monitor = monitor_of(taskbar)?;
     let scale = unsafe { GetDpiForWindow(taskbar) }.max(96) as i32;
@@ -92,7 +131,7 @@ pub fn anchor() -> Option<Anchor> {
             right: rect.right.min(monitor.right),
             bottom: rect.bottom.min(monitor.bottom),
         },
-        right: tray.map_or(rect.right - TRAY * scale / 96, |tray| tray.left),
+        right: tray.map_or(rect.right - clock * scale / 96, |tray| tray.left),
         dark: !uses_light_theme(),
         covered: is_covered(monitor),
     })
@@ -128,23 +167,67 @@ fn uses_light_theme() -> bool {
 
 fn is_covered(monitor: Rect) -> bool {
     let front = unsafe { GetForegroundWindow() };
-    if front.is_invalid() || process_of(front) == unsafe { GetCurrentProcessId() } {
+    if front.is_invalid() {
         return false;
     }
+    if monitor_of(front) == Some(monitor) {
+        return process_of(front) != unsafe { GetCurrentProcessId() }
+            && is_full_screen(front, monitor);
+    }
+    // 別のモニターで作業している間も、こちらの全画面の動画などは出たままになる。
+    let bottom = (
+        i32::midpoint(monitor.left, monitor.right),
+        monitor.bottom - 1,
+    );
+    window_at(bottom).is_some_and(|window| is_full_screen(window, monitor))
+}
+
+/// この位置で一番上に見える、ふつうの窓。タスクバーや、ほかのソフトが重ねる飾りは数えない。
+fn window_at((x, y): (i32, i32)) -> Option<HWND> {
+    struct Search {
+        at: (i32, i32),
+        found: Option<HWND>,
+    }
+    unsafe extern "system" fn look(window: HWND, search: LPARAM) -> BOOL {
+        let search = unsafe { &mut *(search.0 as *mut Search) };
+        let style = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) } as u32;
+        let decoration =
+            WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0 | WS_EX_TRANSPARENT.0;
+        let hit = unsafe { IsWindowVisible(window) }.as_bool()
+            && style & decoration == 0
+            && !unsafe { IsIconic(window) }.as_bool()
+            && !is_cloaked(window)
+            && rect_of(window).is_some_and(|rect| rect.contains(search.at.0, search.at.1));
+        if hit {
+            search.found = Some(window);
+        }
+        (!hit).into()
+    }
+    let mut search = Search {
+        at: (x, y),
+        found: None,
+    };
+    // 見つけて途中でやめた時も、失敗として返る。
+    let _ = unsafe { EnumWindows(Some(look), LPARAM(&raw mut search as isize)) };
+    search.found
+}
+
+fn is_full_screen(window: HWND, monitor: Rect) -> bool {
     // デスクトップ自体も、画面いっぱいの窓として見える。
     let shell = [
         "Progman",
         "WorkerW",
         "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
         "XamlExplorerHostIslandWindow",
     ];
-    rect_of(front).is_some_and(|rect| {
+    rect_of(window).is_some_and(|rect| {
         rect.left <= monitor.left
             && rect.top <= monitor.top
             && rect.right >= monitor.right
             && rect.bottom >= monitor.bottom
-    }) && !shell.contains(&class_of(front).as_str())
-        && !is_maximized(front)
+    }) && !shell.contains(&class_of(window).as_str())
+        && !is_maximized(window)
 }
 
 /// タスクバーを自動的に隠す設定では、最大化した窓も画面全体を覆う。全画面の窓には枠がない。
@@ -272,6 +355,11 @@ impl Overlay {
         }
     }
 
+    /// 倍率の違うモニターへ移すと、窓の大きさが変えられてしまうことがある。
+    pub fn is_at(self, rect: Rect) -> bool {
+        rect_of(handle(self.0)) == Some(rect)
+    }
+
     pub fn place(self, rect: Rect) {
         let _ = unsafe {
             SetWindowPos(
@@ -322,15 +410,13 @@ impl Overlay {
     }
 }
 
-/// 前回の呼び出しから、この範囲の外でマウスのボタンが押されたか。
-pub fn clicked_outside(parts: &[Rect]) -> bool {
+/// 前回の呼び出しからマウスのボタンが押されていれば、いまのカーソルの位置。
+pub fn clicked() -> Option<(i32, i32)> {
     let pressed = [VK_LBUTTON, VK_RBUTTON]
         .map(|button| unsafe { GetAsyncKeyState(i32::from(button.0)) } != 0)
         .contains(&true);
     let mut at = POINT::default();
-    pressed
-        && unsafe { GetCursorPos(&mut at) }.is_ok()
-        && !parts.iter().any(|part| part.contains(at.x, at.y))
+    (pressed && unsafe { GetCursorPos(&mut at) }.is_ok()).then_some((at.x, at.y))
 }
 
 static CHANGED: Mutex<Option<Box<dyn FnMut() + Send>>> = Mutex::new(None);

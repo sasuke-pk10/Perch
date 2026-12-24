@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { devicePixelRatio } from 'svelte/reactivity/window';
   import Perch from '../overlay/Perch.svelte';
   import { app, desktopHost, desktopLink, type Anchor, type Settings } from './app';
 
@@ -14,12 +15,13 @@
   let anchor = $state.raw(firstAnchor);
   const link = desktopLink(() => settings.projects);
   const host = desktopHost();
+  const isMain = app.isMain();
 
   /** タスクバーを自動的に隠す設定では、画面の下端に浮かべる。 */
   const MIN_HEIGHT = 48;
   const place = $derived.by(() => {
     if (!anchor || anchor.covered) return undefined;
-    const css = (size: number) => size / devicePixelRatio;
+    const css = (size: number) => size / (devicePixelRatio.current ?? 1);
     const taskbar = css(anchor.taskbar.bottom - anchor.taskbar.top);
     return {
       floating: taskbar < MIN_HEIGHT / 2,
@@ -42,7 +44,7 @@
 </script>
 
 <div class={['slot', { hidden: !place }]} style:right="{place?.right ?? 0}px" style:height="{place?.height ?? MIN_HEIGHT}px">
-  <Perch {link} {host} theme={anchor?.dark ? 'dark' : 'light'} look={settings.look} floating={place?.floating} volume={settings.volume} />
+  <Perch {link} {host} theme={anchor?.dark ? 'dark' : 'light'} look={settings.look} floating={place?.floating} volume={isMain ? settings.volume : 0} quiet={!isMain} />
 </div>
 
 <style>

@@ -80,6 +80,14 @@ describe('返答', () => {
   });
 });
 
+test('別のモニターの帯で答えた項目も、届けば未処理から外れる', () => {
+  const item = approval('a1', 1);
+  const delivered: AgentMessage = { type: 'delivery', replyId: 'r1', itemId: 'a1', outcome: 'delivered' };
+  const here = receive(replySent(connected(item), 'r1', 'a1', text), delivered);
+  // 答えた帯にも同じ知らせが戻ってくる。結果より後に着いても、送信中には戻らない。
+  expect(ids(replySent(here, 'r1', 'a1', text))).toEqual([]);
+});
+
 describe('接続', () => {
   const item = approval('a1', 1);
 

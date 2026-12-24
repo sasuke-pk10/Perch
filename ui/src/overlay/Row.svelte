@@ -5,9 +5,10 @@
   import Bird from './Bird.svelte';
   import BodyView from './BodyView.svelte';
   import Command from './Command.svelte';
+  import Check from './Check.svelte';
   import type { Draft } from './drafts';
   import ReplyForm from './ReplyForm.svelte';
-  import { deliveryNote, elapsed, kindLabel } from './wording';
+  import { answerText, deliveryNote, elapsed, kindLabel } from './wording';
 
   interface Props {
     inbox: Inbox;
@@ -33,7 +34,14 @@
   }: Props = $props();
 
   const settled = $derived(isSettled(inbox, item));
-  const delivery = $derived(inbox.deliveries[item.id]?.state);
+  const reply = $derived(inbox.deliveries[item.id]);
+  const delivery = $derived(reply?.state);
+  /** キーは答えそのものではないので、何を押したかは残さない。 */
+  const told = $derived(
+    reply && reply.answer.type !== 'key' && (delivery === 'sending' || delivery === 'delivered')
+      ? answerText(item, reply.answer)
+      : undefined,
+  );
   const posture = $derived(
     settled || item.kind === 'done' ? 'idle' : item.kind === 'error' ? 'failed' : 'waiting',
   );
@@ -53,7 +61,8 @@
       </span>
       <span class="summary">
         {#if item.resolvedInTerminal}端末で回答済み
-        {:else if delivery === 'delivered'}返答が届きました
+        {:else if told !== undefined}
+          <span class="told"><Check /><b>{told}</b><span>{delivery === 'sending' ? '送っています' : '届きました'}</span></span>
         {:else if delivery === 'sending'}送っています
         {:else}{item.summary}{/if}
       </span>
@@ -75,7 +84,7 @@
       {/if}
 
       {#if item.replyable}
-        <ReplyForm {item} bind:draft enabled={canReply(inbox, item)} {onanswer} />
+        <ReplyForm {item} bind:draft enabled={canReply(inbox, item)} {speed} {look} {onanswer} />
       {/if}
 
       <p class="more">
@@ -94,9 +103,12 @@
 <style>
   article {
     position: relative;
+  }
+  .who {
     transition: opacity calc(var(--t) * 300ms);
   }
-  .settled {
+  /* 何と答えたかは、片付くまで読めるように薄くしない。 */
+  .settled .who {
     opacity: 0.6;
   }
   .head {
@@ -161,6 +173,21 @@
     color: var(--ink-soft);
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .told {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+  }
+  .told b {
+    overflow: hidden;
+    color: var(--ink);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .told span {
+    flex: none;
+    font-size: 12px;
   }
   .open .summary {
     color: var(--ink);

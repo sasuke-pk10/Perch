@@ -13,8 +13,7 @@ export type Connection = 'connecting' | 'connected' | 'lost' | 'incompatible';
 export interface Delivery {
   replyId: string;
   state: 'sending' | DeliveryOutcome;
-  /** ↑↓ などのキーは何度か送って選ぶため、届いても項目は解決しない。 */
-  isKey: boolean;
+  answer: Answer;
 }
 
 export interface Inbox {
@@ -56,13 +55,16 @@ export function receive(inbox: Inbox, message: AgentMessage): Inbox {
 }
 
 export function replySent(inbox: Inbox, replyId: string, itemId: string, answer: Answer): Inbox {
-  return withDelivery(inbox, itemId, { replyId, state: 'sending', isKey: answer.type === 'key' });
+  // ほかのモニターの帯へ伝えた知らせは、答えた帯にも戻ってくる。
+  if (inbox.deliveries[itemId]?.replyId === replyId) return inbox;
+  return withDelivery(inbox, itemId, { replyId, state: 'sending', answer });
 }
 
 function settleDelivery(inbox: Inbox, itemId: string, replyId: string, outcome: DeliveryOutcome): Inbox {
   const delivery = inbox.deliveries[itemId];
   if (delivery?.replyId !== replyId) return inbox;
-  if (delivery.isKey && outcome === 'delivered') {
+  // ↑↓ などのキーは何度か送って選ぶため、届いても項目は解決しない。
+  if (delivery.answer.type === 'key' && outcome === 'delivered') {
     const { [itemId]: _, ...deliveries } = inbox.deliveries;
     return { ...inbox, deliveries };
   }

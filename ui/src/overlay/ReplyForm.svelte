@@ -1,17 +1,22 @@
 <script lang="ts">
   import type { Answer, Item, Selection, TerminalKey } from '../inbox/protocol';
   import { asksSame } from '../inbox/inbox';
+  import Bird from './Bird.svelte';
+  import Check from './Check.svelte';
   import type { Draft } from './drafts';
+  import { alight } from './motion';
 
   interface Props {
     item: Item;
     draft: Draft;
     enabled: boolean;
+    speed: number;
+    look: 'bird' | 'dot';
     /** 要約が見えない場所では、質問が1つでも質問文を出す。 */
     showQuestion?: boolean;
     onanswer: (answer: Answer) => void;
   }
-  let { item, draft = $bindable(), enabled, showQuestion = false, onanswer }: Props = $props();
+  let { item, draft = $bindable(), enabled, speed, look, showQuestion = false, onanswer }: Props = $props();
 
   const placeholder = $derived(
     {
@@ -41,10 +46,6 @@
   const chosenOf = (index: number) => (textReplacesOptions(index) ? [] : (draft.chosen[index] ?? []));
 
   function choose(question: number, option: number) {
-    if (single) {
-      onanswer({ type: 'selections', selections: [{ optionIndexes: [option] }] });
-      return;
-    }
     const before = draft.chosen[question] ?? [];
     const after = !questions[question]!.multiSelect
       ? [option]
@@ -52,6 +53,7 @@
         ? before.filter((index) => index !== option)
         : [...before, option].sort((a, b) => a - b);
     draft = { ...draft, chosen: { ...draft.chosen, [question]: after } };
+    if (single) onanswer({ type: 'selections', selections: [{ optionIndexes: after }] });
   }
 
   function sendText() {
@@ -118,16 +120,20 @@
     <fieldset disabled={!enabled || textReplacesOptions(index)}>
       {#if questions.length > 1 || showQuestion}<legend>{question.text}</legend>{/if}
       {#each question.options as option, optionIndex (optionIndex)}
+        {const chosen = $derived(chosenOf(index).includes(optionIndex))}
         <button
-          class="option"
-          aria-pressed={single ? undefined : chosenOf(index).includes(optionIndex)}
+          class={['option', { chosen }]}
+          aria-pressed={single && !chosen ? undefined : chosen}
           onclick={() => choose(index, optionIndex)}
         >
-          <span class="number">{optionIndex + 1}</span>
+          <span class="number">{#if chosen}<Check />{:else}{optionIndex + 1}{/if}</span>
           <span>
             <b>{option.label}</b>
             {#if option.description}<small>{option.description}</small>{/if}
           </span>
+          {#if chosen}
+            <span class="perched" in:alight={{ duration: 420 * speed }}><Bird color="var(--chosen)" activity="working" {look} size={18} /></span>
+          {/if}
         </button>
       {/each}
     </fieldset>
@@ -183,8 +189,10 @@
   }
   .option {
     display: flex;
+    position: relative;
     gap: 10px;
-    padding: 7px 10px 7px 6px;
+    /* 右端は、選んだ時に鳥がとまる場所。 */
+    padding: 7px 40px 7px 6px;
     border-radius: 7px;
     text-align: left;
     transition: background calc(var(--t) * 120ms);
@@ -192,21 +200,29 @@
   fieldset:disabled .option {
     opacity: 0.5;
   }
-  .option:not(:disabled, [aria-pressed='true']):hover {
+  .option:not(:disabled, .chosen):hover {
     background: var(--sky-sink);
   }
-  .option[aria-pressed='true'] {
-    background: var(--ink);
-    color: var(--sky-lift);
+  /* 下の線は、鳥がとまる電線。 */
+  fieldset .option.chosen {
+    background: var(--chosen-wash);
+    border-radius: 7px 7px 0 0;
+    box-shadow: inset 0 -2px var(--chosen);
+    opacity: 1;
     transition: none;
   }
-  .option[aria-pressed='true'] :is(small, .number) {
-    color: inherit;
+  .perched {
+    position: absolute;
+    right: 14px;
+    bottom: -5px;
+    pointer-events: none;
   }
   .number {
+    display: flex;
     flex: none;
+    justify-content: flex-end;
+    align-self: flex-start;
     width: 1.6em;
-    text-align: right;
     color: var(--ink-soft);
     font-family: var(--fixed);
   }

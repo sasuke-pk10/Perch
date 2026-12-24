@@ -57,10 +57,10 @@ def move(x, y):
         time.sleep(0.015)
 
 
-def click(x, y):
+def click(x, y, flags=(0x0002, 0x0004)):
     move(x, y)
     time.sleep(0.1)
-    for flag in (0x0002, 0x0004):
+    for flag in flags:
         event = Input(type=0)
         event.value.mouse.flags = flag
         send(event)
@@ -189,9 +189,19 @@ class Perch:
 
         return until(look, f"{name} がない")
 
+    def strip(self, label):
+        """モニターごとの帯の画面。"""
+
+        def look():
+            self.pulse.send("Browser.getVersion")
+            pages = [page for context in self.browser.contexts for page in context.pages if "overlay.html" in page.url]
+            return next((page for page in pages if page.evaluate("__TAURI_INTERNALS__.metadata.currentWindow.label") == label), None)
+
+        return until(look, f"{label} がない")
+
     @property
     def overlay(self):
-        return self.page("overlay.html")
+        return self.strip("overlay")
 
     def kill(self):
         subprocess.run(["taskkill", "/F", "/PID", str(self.process.pid)], capture_output=True)
@@ -200,7 +210,7 @@ class Perch:
     def spot(self, locator):
         """要素の中心の、画面での位置。"""
         box = until(lambda: locator.first.bounding_box(), f"{locator} が見えない")
-        ratio = self.overlay.evaluate("devicePixelRatio")
+        ratio = locator.page.evaluate("devicePixelRatio")
         return (box["x"] + box["width"] / 2) * ratio, (box["y"] + box["height"] / 2) * ratio
 
     def open_list(self):
@@ -458,6 +468,70 @@ def main(perch):
         time.sleep(4)
         shot("12-エクスプローラー再起動後")
         assert_band_on_top(perch)
+
+    @check("帯を右クリックするとメニューが出て、閉じると作業中の窓へ戻る。更新の確認は設定で開く")
+    def _():
+        menu = lambda: user32.FindWindowW("#32768", None)
+        activate(editor)
+        away()
+        until(lambda: perch.overlay.locator(".list").count() == 0, "一覧が閉じない")
+        click(*perch.spot(perch.overlay.locator(".band")), (0x0008, 0x0010))
+        until(menu, "メニューが出ない", 5)
+        time.sleep(0.3)
+        shot("15-右クリック")
+        press(0x1B)
+        until(lambda: not menu(), "メニューが閉じない", 3)
+        until(lambda: front()[0] == editor, "作業中の窓へ戻らない", 3)
+        away()
+        click(*perch.spot(perch.overlay.locator(".band")), (0x0008, 0x0010))
+        until(menu, "2度目のメニューが出ない", 5)
+        for key in (0x28, 0x28, 0x0D):
+            press(key)
+            time.sleep(0.15)
+        until(lambda: window_titled("Perchlet の設定"), "設定が開かない")
+        page = perch.page("settings.html")
+        page.get_by_text("ここからは更新できません").wait_for(timeout=5000)
+        assert page.get_by_text("ここからは更新できません").bounding_box()["y"] < page.evaluate("innerHeight"), "更新の欄まで動かない"
+        until(lambda: front()[0] == window_titled("Perchlet の設定"), "設定が前に出ない", 3)
+        shot("16-更新の確認")
+        user32.PostMessageW(window_titled("Perchlet の設定"), 0x0010, 0, 0)
+        until(lambda: not window_titled("Perchlet の設定"), "設定の窓が閉じない")
+
+    @check("ほかのモニターでは鳥が1羽眠り、質問が届くと知らせ、そこで答えるとメインからも消える")
+    def _():
+        memory = lambda: sum(int(size) for size in subprocess.run(
+            ["powershell", "-NoProfile", "-Command", "(Get-Process msedgewebview2).PrivateMemorySize64"],
+            capture_output=True, encoding="utf-8").stdout.split()) / 1e6
+        activate(editor)
+        away()
+        before = memory()
+        second = subprocess.Popen([sys.executable, str(Path(__file__).with_name("second_taskbar.py"))])
+        try:
+            other = perch.strip("overlay-1")
+            until(lambda: other.locator(".slot:not(.hidden) .band .seat").count() == 1, "2つ目の帯が出ない")
+            assert other.locator(".bird.idle").count() == 1, "眠っていない"
+            time.sleep(1.5)
+            added = memory() - before
+            shot("17-2つ目の帯")
+            assert front()[0] == editor, front()
+            type_in_terminal("ask")
+            for page in (perch.overlay, other):
+                until(lambda: page.locator(".count.calling").count(), "質問が届かない")
+            assert other.locator(".band .seat").count() == 2, "呼んだ鳥が来ない"
+            away()
+            move(*perch.spot(other.locator(".band")))
+            until(lambda: other.locator(".list").count() == 1, "2つ目の帯で一覧が開かない")
+            time.sleep(0.5)
+            shot("18-2つ目の一覧")
+            assert perch.overlay.locator(".list").count() == 0, "メインの一覧まで開いた"
+            click(*perch.spot(other.get_by_role("button", name="ぶどう")))
+            for page in (perch.overlay, other):
+                until(lambda: not page.locator(".count.calling").count(), "答えた質問が残っている")
+            away()
+        finally:
+            second.kill()
+        until(lambda: other.locator(".slot.hidden").count(), "タスクバーが消えても帯が残る", 5)
+        return f"帯1つで増えたメモリー {added:.0f}MB"
 
     @check("すべての CLI が終わると、WSL は自分で止まる")
     def _():
