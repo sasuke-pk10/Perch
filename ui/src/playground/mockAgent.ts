@@ -17,7 +17,7 @@ export class MockAgent implements Link {
   onjump: (session: Session) => void = () => {};
   #sessions = new Map<string, Session>();
   #items = new Map<string, Item>();
-  #listeners = new Set<LinkHandlers>();
+  #handlers: LinkHandlers | undefined;
   #online = true;
   #serial = 0;
 
@@ -26,9 +26,9 @@ export class MockAgent implements Link {
   }
 
   listen(handlers: LinkHandlers) {
-    this.#listeners.add(handlers);
+    this.#handlers = handlers;
     this.#sendSnapshot();
-    return () => void this.#listeners.delete(handlers);
+    return () => (this.#handlers = undefined);
   }
 
   send(message: UiMessage) {
@@ -47,7 +47,6 @@ export class MockAgent implements Link {
       return;
     }
     const { itemId, replyId, answer } = message;
-    this.#listeners.forEach((listener) => listener.replied?.({ itemId, replyId, answer }));
     const item = this.#items.get(itemId);
     if (!item || !this.#online) return;
     const { outcome } = this;
@@ -92,13 +91,30 @@ export class MockAgent implements Link {
   setOnline(online: boolean) {
     this.#online = online;
     if (online) this.#sendSnapshot();
-    else this.#listeners.forEach((listener) => listener.lost());
+    else this.#handlers?.lost();
+  }
+
+  setReachable(reachable: boolean) {
+    this.#handlers?.unreachable?.(reachable ? {} : { Ubuntu: 'WSL 側の Perchlet が途中で終わりました' });
   }
 
   reset() {
     this.#items.clear();
     this.#resetSessions();
     this.#sendSnapshot();
+  }
+
+  startOne() {
+    const next = firstSessions.find((session) => !this.#sessions.has(session.id));
+    if (next) this.#change(next);
+  }
+
+  endOne() {
+    const id = [...this.#sessions.keys()].at(-1);
+    if (!id) return;
+    this.#sessions.delete(id);
+    for (const item of this.#items.values()) if (item.sessionId === id) this.#items.delete(item.id);
+    this.#emit({ type: 'sessionEnded', sessionId: id });
   }
 
   endAll() {
@@ -151,6 +167,6 @@ export class MockAgent implements Link {
     });
   }
   #emit(message: AgentMessage) {
-    if (this.#online) this.#listeners.forEach((listener) => listener.message(message));
+    if (this.#online) this.#handlers?.message(message);
   }
 }

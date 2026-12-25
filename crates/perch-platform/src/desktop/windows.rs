@@ -1,6 +1,12 @@
 //! Win32 の実装。
 
-use std::{ffi::c_void, mem, sync::Mutex, thread, time::Duration};
+use std::{
+    ffi::c_void,
+    mem,
+    sync::{Mutex, PoisonError},
+    thread,
+    time::Duration,
+};
 
 use windows::{
     Win32::{
@@ -14,14 +20,21 @@ use windows::{
         },
         Storage::Packaging::Appx::GetCurrentPackageFamilyName,
         System::{
+            Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
             Recovery::{
                 RESTART_NO_CRASH, RESTART_NO_HANG, RESTART_NO_REBOOT, RegisterApplicationRestart,
             },
             Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
             Threading::{AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId},
+            Variant::VARIANT,
         },
         UI::{
-            Accessibility::{HWINEVENTHOOK, SetWinEventHook},
+            Accessibility::{
+                AutomationElementMode_None, CUIAutomation8, HWINEVENTHOOK, IUIAutomation2,
+                SetWinEventHook, TreeScope_Descendants, UIA_AutomationIdPropertyId,
+                UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId, UIA_ClassNamePropertyId,
+                UIA_ControlTypePropertyId,
+            },
             HiDpi::GetDpiForWindow,
             Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON},
             WindowsAndMessaging::{
@@ -43,9 +56,21 @@ use super::{Anchor, Rect, Window};
 
 /// 通知領域の位置が取れない時に空ける幅。倍率100%での値。
 const TRAY: i32 = 240;
-/// メイン以外のタスクバーで、時計と通知のために空ける幅。倍率100%での値。位置を知る手段がない。
-const OTHER_TRAY: i32 = 160;
+/// デスクトップ、タスクバー、窓の切り替えの画面。
+const SHELL: [&str; 5] = [
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "XamlExplorerHostIslandWindow",
+];
 const LOOK_EVERY: Duration = Duration::from_millis(250);
+/// タスクバーの空きが変わったかもしれない手がかりを、見に行く間隔。
+const CHECK_EVERY: Duration = Duration::from_secs(1);
+/// 手がかりが変わらない間に、空きを測る間隔。測るたびに Explorer を働かせるので、控えめにする。
+const MEASURE_AFTER: u32 = 10;
+/// Explorer が応じない時に、あきらめるまでの時間（ミリ秒）。
+const ANSWERS_IN: u32 = 1000;
 
 /// MSIX として動いている時の、パッケージの名前。そうでなければ None。
 pub fn package_family() -> Option<String> {
@@ -84,16 +109,11 @@ fn rect_of(window: HWND) -> Option<Rect> {
     Some(rect.into())
 }
 
-/// メインのモニターで帯を置く場所。Explorer の再起動中など、タスクバーがない間は None。
-pub fn main_anchor() -> Option<Anchor> {
-    anchor_on(
-        unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.ok()?,
-        TRAY,
-    )
+fn main_taskbar() -> Option<HWND> {
+    unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.ok()
 }
 
-/// ほかのモニターで帯を置く場所。左にあるモニターから並べる。
-pub fn other_anchors() -> Vec<Anchor> {
+fn other_taskbars() -> Vec<HWND> {
     let mut taskbars: Vec<HWND> = Vec::new();
     while let Ok(next) = unsafe {
         FindWindowExW(
@@ -105,24 +125,26 @@ pub fn other_anchors() -> Vec<Anchor> {
     } {
         taskbars.push(next);
     }
-    let mut anchors: Vec<Anchor> = taskbars
-        .into_iter()
-        .filter(|taskbar| unsafe { IsWindowVisible(*taskbar) }.as_bool())
-        .filter_map(|taskbar| anchor_on(taskbar, OTHER_TRAY))
-        .collect();
+    taskbars.retain(|taskbar| unsafe { IsWindowVisible(*taskbar) }.as_bool());
+    taskbars
+}
+
+/// メインのモニターで帯を置く場所。Explorer の再起動中など、タスクバーがない間は None。
+pub fn main_anchor() -> Option<Anchor> {
+    anchor_on(main_taskbar()?)
+}
+
+/// ほかのモニターで帯を置く場所。左にあるモニターから並べる。
+pub fn other_anchors() -> Vec<Anchor> {
+    let mut anchors: Vec<Anchor> = other_taskbars().into_iter().filter_map(anchor_on).collect();
     anchors.sort_by_key(|anchor| (anchor.monitor.left, anchor.monitor.top));
     anchors
 }
 
-fn anchor_on(taskbar: HWND, clock: i32) -> Option<Anchor> {
+fn anchor_on(taskbar: HWND) -> Option<Anchor> {
     let rect = rect_of(taskbar)?;
     let monitor = monitor_of(taskbar)?;
-    let scale = unsafe { GetDpiForWindow(taskbar) }.max(96) as i32;
-    let tray = unsafe { FindWindowExW(Some(taskbar), None, w!("TrayNotifyWnd"), None) }
-        .ok()
-        .and_then(rect_of)
-        .filter(|tray| tray.width() > 0 && tray.left > rect.left);
-    Some(Anchor {
+    let anchor = Anchor {
         monitor,
         // 自動的に隠す設定では、画面の外へ出ている。
         taskbar: Rect {
@@ -131,10 +153,236 @@ fn anchor_on(taskbar: HWND, clock: i32) -> Option<Anchor> {
             right: rect.right.min(monitor.right),
             bottom: rect.bottom.min(monitor.bottom),
         },
-        right: tray.map_or(rect.right - clock * scale / 96, |tray| tray.left),
+        right: monitor.right,
+        room: None,
         dark: !uses_light_theme(),
         covered: is_covered(monitor),
+    };
+    if !is_along_bottom(rect, monitor) {
+        // 上や左右に置いたタスクバーには重ねず、画面の右下に浮かべる。
+        let beside = rect.width() < rect.height() && rect.left > monitor.left;
+        return Some(Anchor {
+            taskbar: Rect {
+                top: monitor.bottom,
+                ..monitor
+            },
+            right: if beside { rect.left } else { monitor.right },
+            ..anchor
+        });
+    }
+    let gap = GAPS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .find(|gap| gap.is_of(taskbar, rect))
+        .copied();
+    let scale = unsafe { GetDpiForWindow(taskbar) }.max(96) as i32;
+    Some(Anchor {
+        right: gap
+            .map(|gap| gap.right)
+            .or_else(|| tray_of(taskbar, rect))
+            .unwrap_or(rect.right - TRAY * scale / 96),
+        room: gap.map(|gap| gap.right - gap.left),
+        ..anchor
     })
+}
+
+fn is_along_bottom(taskbar: Rect, monitor: Rect) -> bool {
+    taskbar.width() > taskbar.height() && taskbar.top > i32::midpoint(monitor.top, monitor.bottom)
+}
+
+/// 通知領域の左端。メイン以外のタスクバーには、この窓がない。
+fn tray_of(taskbar: HWND, rect: Rect) -> Option<i32> {
+    unsafe { FindWindowExW(Some(taskbar), None, w!("TrayNotifyWnd"), None) }
+        .ok()
+        .and_then(rect_of)
+        .filter(|tray| tray.width() > 0 && tray.left > rect.left)
+        .map(|tray| tray.left)
+}
+
+/// タスクバーの、アプリのアイコンと時計や通知領域の間。
+#[derive(Clone, Copy, PartialEq)]
+struct Gap {
+    taskbar: isize,
+    /// 測った時の、タスクバーの左右の端。
+    span: (i32, i32),
+    left: i32,
+    right: i32,
+}
+
+impl Gap {
+    fn is_of(self, taskbar: HWND, rect: Rect) -> bool {
+        self.taskbar == taskbar.0 as isize && self.span == (rect.left, rect.right)
+    }
+}
+
+static GAPS: Mutex<Vec<Gap>> = Mutex::new(Vec::new());
+
+/// 空きが変わったかもしれないと分かる手がかり。どれも Explorer に尋ねずに読める。
+#[derive(PartialEq)]
+struct Signs {
+    windows: Vec<(isize, Option<Rect>)>,
+    taskbars: Vec<(isize, Option<Rect>, Option<i32>, bool)>,
+}
+
+fn signs() -> Signs {
+    let mut windows: Vec<_> = plain_windows()
+        .into_iter()
+        .map(|window| (window.0 as isize, monitor_of(window)))
+        .collect();
+    // 重なりの順は、空きに関わらない。
+    windows.sort_by_key(|(window, _)| *window);
+    let taskbars = main_taskbar()
+        .into_iter()
+        .chain(other_taskbars())
+        .map(|taskbar| {
+            let rect = rect_of(taskbar);
+            (
+                taskbar.0 as isize,
+                rect,
+                rect.and_then(|rect| tray_of(taskbar, rect)),
+                monitor_of(taskbar).is_some_and(is_covered),
+            )
+        })
+        .collect();
+    Signs { windows, taskbars }
+}
+
+/// 空きを測り続ける。Explorer の返事を待つので、専用のスレッドで動かす。
+fn measure_gaps() {
+    // このスレッドを終えるまで使うので、対になる片付けは要らない。
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let Ok(automation) = automation() else {
+        return;
+    };
+    let (mut seen, mut calm) = (None, 0_u32);
+    loop {
+        let now = signs();
+        calm = if seen.as_ref() == Some(&now) {
+            calm + 1
+        } else {
+            0
+        };
+        seen = Some(now);
+        // 変わった直後は、タスクバーのボタンがまだ動いていることがあるので、続けて測る。
+        if (calm < 3 || calm.is_multiple_of(MEASURE_AFTER)) && measure(&automation) {
+            calm = 0;
+        }
+        thread::sleep(CHECK_EVERY);
+    }
+}
+
+/// すべてのタスクバーの空きを測る。前と変わったかを返す。
+fn measure(automation: &IUIAutomation2) -> bool {
+    let old = GAPS.lock().map(|gaps| gaps.clone()).unwrap_or_default();
+    let gaps: Vec<Gap> = main_taskbar()
+        .into_iter()
+        .chain(other_taskbars())
+        .filter_map(|taskbar| {
+            let rect = rect_of(taskbar)?;
+            let before = old.iter().find(|gap| gap.is_of(taskbar, rect)).copied();
+            // 帯も隠れている間は測らない。Explorer が忙しくて読めない間も、前の値を使い続ける。
+            if before.is_some() && monitor_of(taskbar).is_some_and(is_covered) {
+                return before;
+            }
+            gap_of(automation, taskbar, rect).ok().flatten().or(before)
+        })
+        .collect();
+    let changed = gaps != old;
+    *GAPS.lock().unwrap_or_else(PoisonError::into_inner) = gaps;
+    changed
+}
+
+fn automation() -> windows::core::Result<IUIAutomation2> {
+    unsafe {
+        let automation: IUIAutomation2 =
+            CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
+        automation.SetConnectionTimeout(ANSWERS_IN)?;
+        automation.SetTransactionTimeout(ANSWERS_IN)?;
+        Ok(automation)
+    }
+}
+
+/// 並んでいるボタンの位置から空きを出す。通知領域と時計のボタンは、種類の名前で見分ける。
+/// ボタンの名前には開いているアプリが分かるものもあるので、読まない。
+fn gap_of(
+    automation: &IUIAutomation2,
+    taskbar: HWND,
+    rect: Rect,
+) -> windows::core::Result<Option<Gap>> {
+    let (mut others, mut tray) = (Vec::new(), None::<i32>);
+    let mut right = rect.right;
+    unsafe {
+        let wanted = automation.CreateCacheRequest()?;
+        wanted.AddProperty(UIA_BoundingRectanglePropertyId)?;
+        wanted.AddProperty(UIA_ClassNamePropertyId)?;
+        // 読むのは受け取った値だけなので、Explorer の側に後から尋ねるための参照は作らない。
+        wanted.SetAutomationElementMode(AutomationElementMode_None)?;
+        let bar = automation.ElementFromHandle(taskbar)?;
+        // 左揃えにすると、天気などのウィジェットが通知領域のすぐ左に来る。
+        if is_left_aligned() {
+            let widgets = automation.CreatePropertyCondition(
+                UIA_AutomationIdPropertyId,
+                &VARIANT::from("WidgetsButton"),
+            )?;
+            if let Ok(found) = bar.FindFirstBuildCache(TreeScope_Descendants, &widgets, &wanted) {
+                let place = Rect::from(found.CachedBoundingRectangle()?);
+                if place.width() > 0 && place.left > i32::midpoint(rect.left, rect.right) {
+                    right = place.left;
+                }
+            }
+        }
+        let buttons = automation.CreatePropertyCondition(
+            UIA_ControlTypePropertyId,
+            &VARIANT::from(UIA_ButtonControlTypeId.0),
+        )?;
+        let found = bar.FindAllBuildCache(TreeScope_Descendants, &buttons, &wanted)?;
+        for index in 0..found.Length()? {
+            let button = found.GetElement(index)?;
+            let place = Rect::from(button.CachedBoundingRectangle()?);
+            if place.width() <= 0 {
+                continue;
+            }
+            let class = button.CachedClassName()?.to_string();
+            if class.starts_with("SystemTray.") {
+                tray = Some(tray.map_or(place.left, |left| left.min(place.left)));
+            } else {
+                others.push(place);
+            }
+        }
+    }
+    // 時計を出していないモニターでは、タスクバーの端まで空いている。
+    if let Some(left) = tray.or_else(|| tray_of(taskbar, rect)) {
+        right = right.min(left);
+    }
+    // 種類の名前で見分けられない通知領域のボタンも、ここで除ける。
+    let apps = others
+        .iter()
+        .filter(|place| place.left < right)
+        .map(|place| place.right)
+        .max();
+    Ok(apps.map(|left| Gap {
+        taskbar: taskbar.0 as isize,
+        span: (rect.left, rect.right),
+        left,
+        right,
+    }))
+}
+
+/// 利用者が作業しているモニター。Perch 自身や Windows の窓が前にある間は None。
+pub fn working_monitor() -> Option<Rect> {
+    // スタート、隠れたアイコン、音量などのパネルを開いただけでは、作業する画面は変わらない。
+    let passing = [
+        "Windows.UI.Core.CoreWindow",
+        "TopLevelWindowForOverflowXamlIsland",
+        "ControlCenterWindow",
+    ];
+    let front = handle(front_window()?.handle);
+    let class = class_of(front);
+    if SHELL.contains(&class.as_str()) || passing.contains(&class.as_str()) {
+        return None;
+    }
+    monitor_of(front)
 }
 
 fn monitor_of(window: HWND) -> Option<Rect> {
@@ -149,20 +397,36 @@ fn monitor_of(window: HWND) -> Option<Rect> {
 }
 
 fn uses_light_theme() -> bool {
-    let mut value = 1_u32;
+    user_setting(
+        w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+        w!("SystemUsesLightTheme"),
+    ) != Some(0)
+}
+
+/// タスクバーのアイコンを左に寄せているか。
+fn is_left_aligned() -> bool {
+    user_setting(
+        w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"),
+        w!("TaskbarAl"),
+    ) == Some(0)
+}
+
+/// Windows の設定の値。利用者が一度も変えていなければ None。
+fn user_setting(key: PCWSTR, name: PCWSTR) -> Option<u32> {
+    let mut value = 0_u32;
     let mut size = mem::size_of::<u32>() as u32;
-    let _ = unsafe {
+    let result = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
-            w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
-            w!("SystemUsesLightTheme"),
+            key,
+            name,
             RRF_RT_REG_DWORD,
             None,
             Some((&raw mut value).cast()),
             Some(&mut size),
         )
     };
-    value != 0
+    (result == ERROR_SUCCESS).then_some(value)
 }
 
 fn is_covered(monitor: Rect) -> bool {
@@ -212,19 +476,12 @@ fn plain_windows() -> Vec<HWND> {
 
 fn is_full_screen(window: HWND, monitor: Rect) -> bool {
     // デスクトップ自体も、画面いっぱいの窓として見える。
-    let shell = [
-        "Progman",
-        "WorkerW",
-        "Shell_TrayWnd",
-        "Shell_SecondaryTrayWnd",
-        "XamlExplorerHostIslandWindow",
-    ];
     rect_of(window).is_some_and(|rect| {
         rect.left <= monitor.left
             && rect.top <= monitor.top
             && rect.right >= monitor.right
             && rect.bottom >= monitor.bottom
-    }) && !shell.contains(&class_of(window).as_str())
+    }) && !SHELL.contains(&class_of(window).as_str())
         && !is_maximized(window)
 }
 
@@ -426,8 +683,13 @@ pub fn clicked() -> Option<(i32, i32)> {
     let pressed = [VK_LBUTTON, VK_RBUTTON]
         .map(|button| unsafe { GetAsyncKeyState(i32::from(button.0)) } != 0)
         .contains(&true);
+    if pressed { cursor() } else { None }
+}
+
+pub fn cursor() -> Option<(i32, i32)> {
     let mut at = POINT::default();
-    (pressed && unsafe { GetCursorPos(&mut at) }.is_ok()).then_some((at.x, at.y))
+    unsafe { GetCursorPos(&mut at) }.ok()?;
+    Some((at.x, at.y))
 }
 
 static CHANGED: Mutex<Option<Box<dyn FnMut() + Send>>> = Mutex::new(None);
@@ -455,6 +717,7 @@ pub fn watch(changed: impl FnMut() + Send + 'static) {
     if let Ok(mut slot) = CHANGED.lock() {
         *slot = Some(Box::new(changed));
     }
+    thread::spawn(measure_gaps);
     thread::spawn(|| {
         loop {
             notify();

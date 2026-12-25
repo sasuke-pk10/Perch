@@ -80,13 +80,6 @@ describe('返答', () => {
   });
 });
 
-test('届いた後に同じ返答の知らせが戻ってきても、送信中には戻らない', () => {
-  const item = approval('a1', 1);
-  const delivered: AgentMessage = { type: 'delivery', replyId: 'r1', itemId: 'a1', outcome: 'delivered' };
-  const here = receive(replySent(connected(item), 'r1', 'a1', text), delivered);
-  expect(ids(replySent(here, 'r1', 'a1', text))).toEqual([]);
-});
-
 describe('接続', () => {
   const item = approval('a1', 1);
 

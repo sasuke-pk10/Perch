@@ -1,7 +1,9 @@
-import { expect, test } from 'vitest';
+import { emit } from '@tauri-apps/api/event';
+import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
+import { expect, test, vi } from 'vitest';
 import type { Session } from '../inbox/protocol';
 import { twinHint } from '../overlay/wording';
-import { addedLines, nameProject } from './app';
+import { addedLines, app, nameProject } from './app';
 
 const session = (cwd: string): Session => ({ id: 's', cli: 'claude', project: 'api', cwd, activity: 'idle' });
 
@@ -30,4 +32,25 @@ test('同じ名前で動いているものだけに、見分ける手がかり�
   expect(twinHint(here, [here, there])).toBe('~/a/web');
   expect(twinHint(here, [here, { ...twin, cli: 'codex' }])).toBe('Claude Code');
   expect(twinHint(twin, [here, twin])).toBe('Claude Code 2');
+});
+
+test('帯を置く場所は、受け取りを始める前後に変わっても、最後の値になる', async () => {
+  vi.stubGlobal('window', globalThis);
+  mockWindows('overlay');
+  let place = { room: null as number | null };
+  mockIPC(
+    (command) => {
+      if (command !== 'anchor') return;
+      const answer = place;
+      // 尋ねた直後に、空きを測り終わる。
+      place = { room: 150 };
+      void emit('anchor', place);
+      return answer;
+    },
+    { shouldMockEvents: true },
+  );
+  const heard: unknown[] = [];
+  await app.onAnchor((next) => heard.push(next));
+  await new Promise((done) => setTimeout(done));
+  expect(heard.at(-1)).toEqual({ room: 150 });
 });

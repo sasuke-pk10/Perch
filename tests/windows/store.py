@@ -122,7 +122,8 @@ def main(perch):
         until(lambda: "質問" in perch.overlay.locator(".band").inner_text(), "質問で帯が伸びない")
         desktop.activate(editor)
         user32.ShowWindow(editor, 3)
-        time.sleep(0.8)
+        # 3羽目が飛んできてとまるまで待つ。
+        time.sleep(1.5)
         desktop.assert_band_on_top(perch)
         shot("1-知らせ")
         calling(perch, 3)

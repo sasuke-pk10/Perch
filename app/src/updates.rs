@@ -182,9 +182,9 @@ impl Updates {
                 state.failed_at = (!fetched).then(SystemTime::now);
             });
         }
-        // 一覧を開いている時や全画面の時は見えないので、見えるようになるまで待つ。
+        // 一覧を開いている時、全画面の時、鳥がいない時は見えないので、見えるようになるまで待つ。
         if self.is_found()
-            && app.state::<overlay::Overlays>().can_say()
+            && app.state::<overlay::Overlay>().can_say()
             && !self.with(|state| std::mem::replace(&mut state.told, true))
         {
             overlay::say(app, "更新があります");

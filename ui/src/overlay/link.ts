@@ -1,10 +1,8 @@
-import type { AgentMessage, Answer, UiMessage } from '../inbox/protocol';
+import type { AgentMessage, UiMessage } from '../inbox/protocol';
 
 export interface LinkHandlers {
   message: (message: AgentMessage) => void;
   lost: () => void;
-  /** どこかのモニターの帯で答えた。答えた帯自身にも届くことがある。 */
-  replied?: (reply: { replyId: string; itemId: string; answer: Answer }) => void;
   /** 続けてつなげない相手の名前と理由。つながると空になる。 */
   unreachable?: (reasons: Record<string, string>) => void;
 }

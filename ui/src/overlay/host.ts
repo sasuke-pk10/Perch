@@ -8,6 +8,9 @@ export interface Part {
   bottom: number;
 }
 
+/** 帯のほかに開いているもの。 */
+export type Opened = 'list' | 'peek' | null;
+
 /** Perch を載せている側（ブラウザか Windows）に頼むこと。 */
 export interface Host {
   /** 入力欄を使う直前に呼ぶ。それまで作業していた場所を覚えておく。 */
@@ -18,10 +21,14 @@ export interface Host {
   onClickOutside(handler: () => void): () => void;
   /** 帯を右クリックした時のメニューを出す。 */
   openMenu(): void;
+  /** メニューで、引っ込めるか呼び戻すかが選ばれた。 */
+  onTuck(handler: () => void): () => void;
+  /** 引っ込めたか、呼び戻した。メニューの文を合わせる。 */
+  tucked(on: boolean): void;
   /** 帯を伸ばして知らせたい、ひとことが届いた。 */
   onSay(handler: (words: string) => void): () => void;
-  /** 見えている部分が変わった。`open` は、一覧か Peek が開いているか。 */
-  shape(parts: Part[], open: boolean): void;
+  /** 見えている部分か、開いているものが変わった。 */
+  shape(parts: Part[], open: Opened): void;
 }
 
 const key = Symbol('host');
@@ -48,6 +55,8 @@ export function browserHost(): Host {
       return () => window.removeEventListener('pointerdown', listener);
     },
     openMenu() {},
+    onTuck: () => () => {},
+    tucked() {},
     onSay: () => () => {},
     shape() {},
   };

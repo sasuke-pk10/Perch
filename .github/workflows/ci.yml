@@ -119,6 +119,7 @@ jobs:
           distribution: Ubuntu-24.04
           wsl-version: 2
       - run: pip install playwright pillow
+      - run: ./tests/windows/taskbar.ps1
       - run: python tests/windows/desktop.py perch/Perch.exe crates/perch-agent/tests/fake-claude.py shots
         env:
           PYTHONUTF8: 1
@@ -135,6 +136,58 @@ jobs:
         with:
           name: store
           path: store
+
+  # 2つ目のモニターの代わりになる、Microsoft の見本の仮想ディスプレイ。この CI の中だけで使う。
+  monitor:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: microsoft/Windows-driver-samples
+          ref: bc620750290b6bd463a8168ade5e54255ab9cac7
+          sparse-checkout: video/IndirectDisplay
+      - shell: pwsh
+        working-directory: video/IndirectDisplay
+        run: |
+          (Get-Content IddSampleDriver/Driver.cpp) -replace 'IDD_SAMPLE_MONITOR_COUNT = 3', 'IDD_SAMPLE_MONITOR_COUNT = 1' | Set-Content IddSampleDriver/Driver.cpp
+          $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+          & $msbuild IddSampleDriver.sln /m /p:Configuration=Release /p:Platform=x64 /p:SpectreMitigation=false /p:ApiValidator_Enable=false /v:m
+      - uses: actions/upload-artifact@v7
+        with:
+          name: monitor
+          path: video/IndirectDisplay/x64/Release
+
+  monitors:
+    needs: [windows, monitor]
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: Perch-windows-x64
+          path: perch
+      - uses: actions/download-artifact@v8
+        with:
+          name: monitor
+          path: monitor
+      # ふだんは1分ほど。まれに終わらないので、早めに打ち切る。
+      - uses: Vampire/setup-wsl@v7
+        timeout-minutes: 5
+        with:
+          distribution: Ubuntu-24.04
+          wsl-version: 2
+      - run: pip install playwright pillow comtypes
+      - run: ./tests/windows/monitors.ps1 monitor
+      - run: python tests/windows/monitors.py perch/Perch.exe crates/perch-agent/tests/fake-claude.py monitors
+        env:
+          PYTHONUTF8: 1
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: monitors
+          path: monitors
 
   # 使い捨ての証明書で署名し、この CI の中だけで導入して確かめる。配布には使わない。
   msix:

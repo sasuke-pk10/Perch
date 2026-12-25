@@ -61,14 +61,18 @@ def move(x, y):
         time.sleep(0.01)
 
 
+def button(flag):
+    event = Input(type=0)
+    event.value.mouse.flags = flag
+    send(event)
+    time.sleep(0.03)
+
+
 def click(x, y, flags=(0x0002, 0x0004)):
     move(x, y)
     time.sleep(0.1)
     for flag in flags:
-        event = Input(type=0)
-        event.value.mouse.flags = flag
-        send(event)
-        time.sleep(0.03)
+        button(flag)
 
 
 def press(vk):
@@ -143,7 +147,7 @@ def until(check, what, seconds=15):
 
 
 def shot(name):
-    ImageGrab.grab().save(OUT / f"{name}.png")
+    ImageGrab.grab(all_screens=True).save(OUT / f"{name}.png")
 
 
 def check(name):
@@ -175,6 +179,9 @@ def running():
 class Perch:
     def __init__(self, playwright):
         self.playwright = playwright
+        # 画面を読むための口は、この CI の中だけでポリシーを使って開ける。環境変数の指定は効かない。
+        subprocess.run(["reg", "add", r"HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments",
+                        "/v", "Perch.exe", "/t", "REG_SZ", "/d", "--remote-debugging-port=9222", "/f"], check=True)
         self.start()
 
     def start(self):
@@ -193,19 +200,9 @@ class Perch:
 
         return until(look, f"{name} がない")
 
-    def strip(self, label):
-        """モニターごとの帯の画面。"""
-
-        def look():
-            self.pulse.send("Browser.getVersion")
-            pages = [page for context in self.browser.contexts for page in context.pages if "overlay.html" in page.url]
-            return next((page for page in pages if page.evaluate("__TAURI_INTERNALS__.metadata.currentWindow.label") == label), None)
-
-        return until(look, f"{label} がない")
-
     @property
     def overlay(self):
-        return self.strip("overlay")
+        return self.page("overlay.html")
 
     def kill(self):
         subprocess.run(["taskkill", "/F", "/PID", str(self.process.pid)], capture_output=True)
@@ -215,7 +212,8 @@ class Perch:
         """要素の中心の、画面での位置。"""
         box = until(lambda: locator.first.bounding_box(), f"{locator} が見えない")
         ratio = locator.page.evaluate("devicePixelRatio")
-        return (box["x"] + box["width"] / 2) * ratio, (box["y"] + box["height"] / 2) * ratio
+        left, top, *_ = area_of(user32.FindWindowW(None, "Perchlet"))
+        return left + (box["x"] + box["width"] / 2) * ratio, top + (box["y"] + box["height"] / 2) * ratio
 
     def open_list(self):
         away()
@@ -223,6 +221,35 @@ class Perch:
         move(*self.spot(self.overlay.locator(".band")))
         until(lambda: self.overlay.locator(".list").count() == 1, "カーソルを乗せても一覧が開かない")
         time.sleep(0.5)
+
+    def flick(self, name, rest=1.5):
+        """鳥をつまんで下へ払い、引っ込める。いた所の中心を返す。rest はもぐるのを待つ時間。"""
+        x, y = self.spot(self.overlay.locator(".band .seat"))
+        move(x, y)
+        button(0x0002)
+        for step in range(1, 13):
+            user32.SetCursorPos(int(x), int(y) + step)
+            time.sleep(0.02)
+        shot(name)
+        button(0x0004)
+        until(lambda: self.overlay.locator(".band.under .peep").count(), "引っ込まない", 3)
+        away()
+        time.sleep(rest)
+        return x, y
+
+    def tidy(self):
+        """届いている完了があれば、一覧から1件ずつ片付ける。"""
+        if not self.overlay.locator(".band .count").count():
+            return
+        self.open_list()
+        rows, button = self.overlay.locator(".list article"), self.overlay.get_by_role("button", name="片付ける")
+        while left := rows.count():
+            if not button.count():
+                click(*self.spot(self.overlay.locator(".list .head")))
+            click(*self.spot(button))
+            until(lambda: rows.count() < left, "片付かない")
+        until(lambda: self.overlay.locator(".list").count() == 0, "空の一覧が残る", 3)
+        away()
 
 
 user32.WindowFromPoint.argtypes, user32.WindowFromPoint.restype = [wintypes.POINT], wintypes.HWND
@@ -236,6 +263,12 @@ def under(x, y):
 user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
 user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+
+
+def area_of(window):
+    rect = wintypes.RECT()
+    user32.GetWindowRect(window, ctypes.byref(rect))
+    return rect.left, rect.top, rect.right, rect.bottom
 
 
 def screen_size():
@@ -258,8 +291,9 @@ def assert_band_on_top(perch):
     def whole():
         box = perch.overlay.locator(".band").bounding_box()
         ratio = perch.overlay.evaluate("devicePixelRatio")
-        y = (box["y"] + box["height"] / 2) * ratio
-        ends = [(box["x"] + 3) * ratio, (box["x"] + box["width"] - 3) * ratio]
+        left, top, *_ = area_of(overlay)
+        y = top + (box["y"] + box["height"] / 2) * ratio
+        ends = [left + (box["x"] + 3) * ratio, left + (box["x"] + box["width"] - 3) * ratio]
         tops = [under(x, y) for x in ends]
         assert tops == [overlay, overlay], f"帯 {ends} の上にあるのは {tops}、Perch は {overlay}"
         return True
@@ -317,12 +351,16 @@ def main(perch):
     def _():
         started = time.time()
         until(lambda: perch.overlay.locator(".band .seat").count() == 1, "鳥が現れない")
+        took = time.time() - started
+        # 飛んできてとまるまで待つ。
+        time.sleep(1.5)
         shot("03-稼働中")
         x, y = perch.spot(perch.overlay.locator(".band"))
         tray = wintypes.RECT()
         user32.GetWindowRect(user32.FindWindowExW(user32.FindWindowW("Shell_TrayWnd", None), None, "TrayNotifyWnd", None), ctypes.byref(tray))
+        # タスクバーに覆われないことを後で確かめるので、縁でなく中にいる必要がある。
         assert x < tray.left and tray.top < y < tray.bottom, f"帯 {x},{y} 通知領域 {tray.left},{tray.top}"
-        return f"起動から {time.time() - started:.1f}秒以内"
+        return f"起動から {took:.1f}秒以内"
 
     if not results[-1][0]:
         raise AssertionError("CLI とつながらないので、続きは確かめられない")
@@ -466,6 +504,34 @@ def main(perch):
             set_auto_hide(False)
         until(lambda: not hidden(), "全画面を終えても帯が戻らない", 3)
 
+    @check("全画面の間に届いた質問は、全画面を終えた時に知らせる")
+    def _():
+        hidden = lambda: perch.overlay.locator(".slot.hidden").count()
+        said = lambda: "質問" in perch.overlay.locator(".live[role=status]").text_content()
+        style = user32.GetWindowLongPtrW(editor, -16)
+        activate(editor)
+        try:
+            user32.SetWindowLongPtrW(editor, -16, style & ~0x00C40000)
+            user32.SetWindowPos(editor, 0, 0, 0, *screen_size(), 0x0020)
+            until(hidden, "全画面でも帯が残る", 3)
+            # 全画面のままにするため、端末は前に出さずに文字だけ送る。
+            for char in "ask\r":
+                user32.PostMessageW(terminal, 0x0102, ord(char), 0)
+            until(lambda: perch.overlay.locator(".count.calling").count(), "質問が届かない")
+            time.sleep(4)
+            assert hidden() and not said(), "見えない間に知らせた"
+        finally:
+            user32.SetWindowLongPtrW(editor, -16, style)
+            user32.SetWindowPos(editor, 0, 450, 10, 500, 260, 0x0030)
+        until(said, "全画面を終えても知らせない", 3)
+        time.sleep(0.7)
+        shot("13-全画面を終えて知らせる")
+        assert_band_on_top(perch)
+        perch.open_list()
+        click(*perch.spot(perch.overlay.get_by_role("button", name="ぶどう")))
+        until(lambda: perch.overlay.get_by_text("回答: ぶどう").count(), "返答が届かない")
+        away()
+
     @check("エクスプローラーを再起動しても、帯が戻る")
     def _():
         old = user32.FindWindowW("Shell_TrayWnd", None)
@@ -509,6 +575,69 @@ def main(perch):
         until(lambda: not window_titled("Perchlet の設定"), "設定の窓が閉じない")
         until(lambda: front()[0] == editor, "設定を閉じても、作業中の窓へ戻らない", 3)
 
+    @check("下へ払うと引っ込み、後ろを押せる。知らせると飛び出してまた引っ込み、頭を押すと戻る")
+    def _():
+        band = lambda: perch.overlay.locator(".band")
+        hidden = lambda: perch.overlay.locator(".band.under .peep").count()
+        activate(editor)
+        away()
+        until(lambda: perch.overlay.locator(".list").count() == 0, "一覧が閉じない")
+        x, y = perch.flick("17-下へ引く")
+        shot("18-引っ込んだ")
+        overlay = user32.FindWindowW(None, "Perchlet")
+        assert under(x, y) != overlay, "引っ込んだのに、いた所のクリックを受ける"
+        head = perch.spot(perch.overlay.locator(".peep"))
+        assert under(*head) == overlay, "のぞいている頭が押せない"
+        move(*head)
+        time.sleep(0.6)
+        assert not perch.overlay.locator(".list").count(), "頭に乗せただけで一覧が開く"
+        away()
+        type_in_terminal("ask")
+        until(lambda: "質問" in band().inner_text() and not hidden(), "飛び出して知らせない")
+        time.sleep(0.8)
+        shot("19-飛び出して知らせる")
+        assert_band_on_top(perch)
+        until(hidden, "知らせた後に引っ込まない", 6)
+        time.sleep(1.5)
+        assert front()[0] == editor, front()
+        click(*perch.spot(perch.overlay.locator(".peep")))
+        until(lambda: not hidden(), "頭を押しても戻らない", 3)
+        time.sleep(1)
+        shot("20-戻った")
+        assert_band_on_top(perch)
+        assert front()[0] == editor, front()
+        # 間違えて払っても、もぐっている途中で戻せる。
+        perch.flick("20-すぐに戻す", rest=0.2)
+        click(*perch.spot(perch.overlay.locator(".peep")))
+        until(lambda: not hidden(), "払ってすぐ頭を押しても戻らない", 3)
+        time.sleep(1)
+        # 後の「片付ける」の確認に、完了を1件残す。
+        perch.open_list()
+        click(*perch.spot(perch.overlay.get_by_role("button", name="ぶどう")))
+        until(lambda: perch.overlay.get_by_text("回答: ぶどう").count(), "返答が届かない")
+        away()
+
+    def tuck_from_menu(spot, there, name):
+        """右クリックのメニューで引っ込めるか呼び戻し、引っ込んでいる数が there になるまで待つ。"""
+        away()
+        until(lambda: perch.overlay.locator(".list").count() == 0, "一覧が閉じない")
+        click(*perch.spot(perch.overlay.locator(spot)), (0x0008, 0x0010))
+        until(lambda: user32.FindWindowW("#32768", None), "メニューが出ない", 5)
+        time.sleep(0.3)
+        shot(name)
+        for key in (0x28, 0x28, 0x28, 0x0D):
+            press(key)
+            time.sleep(0.15)
+        away()
+        until(lambda: perch.overlay.locator(".band.under").count() == there, "メニューが効かない", 5)
+        time.sleep(1.5)
+
+    @check("メニューからも引っ込めて、呼び戻せる")
+    def _():
+        for spot, there in (".band", 1), (".peep", 0):
+            tuck_from_menu(spot, there, f"21-引っ込めるメニュー-{there}")
+            until(lambda: front()[0] == editor, "作業中の窓へ戻らない", 3)
+
     @check("起動中にもう一度起動すると、設定が前に出る。閉じても最小化しても、作業中の窓へ戻る")
     def _():
         title = "Perchlet の設定"
@@ -536,51 +665,11 @@ def main(perch):
         user32.PostMessageW(window_titled(title), 0x0010, 0, 0)
         until(lambda: not window_titled(title), "最小化した設定の窓が閉じない")
 
-    @check("ほかのモニターでは鳥が1羽眠り、質問が届くと知らせ、そこで答えるとメインからも消える")
+    @check("完了を片付けると一覧から消え、最後の1件で一覧が閉じる")
     def _():
-        memory = lambda: sum(int(size) for size in subprocess.run(
-            ["powershell", "-NoProfile", "-Command", "(Get-Process msedgewebview2).PrivateMemorySize64"],
-            capture_output=True, encoding="utf-8").stdout.split()) / 1e6
-        # 前の確かめで溜まった完了を片付けて、呼んでいる鳥がいない状態から始める。
-        perch.open_list()
-        while perch.overlay.locator(".list article").count():
-            left = perch.overlay.locator(".list article").count()
-            if not perch.overlay.get_by_role("button", name="片付ける").count():
-                click(*perch.spot(perch.overlay.locator(".list .head")))
-            click(*perch.spot(perch.overlay.get_by_role("button", name="片付ける")))
-            until(lambda: perch.overlay.locator(".list article").count() < left, "片付かない")
-        until(lambda: perch.overlay.locator(".list").count() == 0, "空の一覧が残る", 3)
-        activate(editor)
-        away()
-        before = memory()
-        second = subprocess.Popen([sys.executable, str(Path(__file__).with_name("second_taskbar.py"))])
-        try:
-            other = perch.strip("overlay-1")
-            until(lambda: other.locator(".slot:not(.hidden) .band .seat").count() == 1, "2つ目の帯が出ない")
-            assert other.locator(".bird.idle").count() == 1, "眠っていない"
-            time.sleep(1.5)
-            added = memory() - before
-            shot("17-2つ目の帯")
-            assert front()[0] == editor, front()
-            type_in_terminal("ask")
-            for page in (perch.overlay, other):
-                until(lambda: page.locator(".count.calling").count(), "質問が届かない")
-            assert other.locator(".band .seat").count() == 2, "呼んだ鳥が来ない"
-            away()
-            move(*perch.spot(other.locator(".band")))
-            until(lambda: other.locator(".list").count() == 1, "2つ目の帯で一覧が開かない")
-            time.sleep(0.5)
-            shot("18-2つ目の一覧")
-            assert perch.overlay.locator(".list").count() == 0, "メインの一覧まで開いた"
-            click(*perch.spot(other.get_by_role("button", name="ぶどう")))
-            assert front()[0] == editor, front()
-            for page in (perch.overlay, other):
-                until(lambda: not page.locator(".count.calling").count(), "答えた質問が残っている")
-            away()
-        finally:
-            second.kill()
-        until(lambda: other.locator(".slot.hidden").count(), "タスクバーが消えても帯が残る", 5)
-        return f"帯1つで増えたメモリー {added:.0f}MB"
+        assert perch.overlay.locator(".band .count:not(.calling)").count(), "片付けるものがない"
+        perch.tidy()
+        assert not perch.overlay.locator(".band .count").count(), "件数が残っている"
 
     @check("すべての CLI が終わると、WSL は自分で止まる")
     def _():
@@ -596,12 +685,22 @@ def main(perch):
             raise
         return f"{time.time() - started:.0f}秒"
 
+    @check("CLI が1つもない間は何も出さず、クリックも受けない")
+    def _():
+        until(lambda: perch.overlay.locator(".band.vacant").count(), "帯が残っている", 5)
+        time.sleep(1)
+        shot("22-鳥がいない")
+        overlay = user32.FindWindowW(None, "Perchlet")
+        box = perch.overlay.locator(".band").bounding_box()
+        ratio = perch.overlay.evaluate("devicePixelRatio")
+        left, top, *_ = area_of(overlay)
+        for part in (0.2, 0.5, 0.8):
+            x, y = left + (box["x"] + box["width"] * part) * ratio, top + (box["y"] + box["height"] / 2) * ratio
+            assert under(x, y) != overlay, f"何も見えない {x},{y} のクリックを受ける"
+
 
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
-    # 画面を読むための口は、この CI の中だけでポリシーを使って開ける。環境変数の指定は効かない。
-    subprocess.run(["reg", "add", r"HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments",
-                    "/v", "Perch.exe", "/t", "REG_SZ", "/d", "--remote-debugging-port=9222", "/f"], check=True)
     with sync_playwright() as playwright:
         perch = Perch(playwright)
         try:

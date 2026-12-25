@@ -13,7 +13,7 @@ export interface Settings {
   look: 'bird' | 'dot';
   volume: number;
   projects: ProjectName[];
-  everyMonitor: boolean;
+  followScreen: boolean;
   autoCheck: boolean;
   checkEvery: 'sixHours' | 'day' | 'week';
 }
@@ -26,6 +26,7 @@ export interface Anchor {
   monitor: Part;
   taskbar: Part;
   right: number;
+  room: number | null;
   dark: boolean;
   covered: boolean;
 }
@@ -48,12 +49,24 @@ export const app = {
   settings: () => invoke<Settings>('settings'),
   saveSettings: (next: Settings) => invoke<void>('save_settings', { next }),
   onSettings: (handler: (next: Settings) => void) => listen<Settings>('settings', ({ payload }) => handler(payload)),
-  anchor: () => invoke<Anchor | null>('anchor'),
   /** 全体を届け直してもらう。 */
   attach: () => invoke<void>('attach'),
-  onAnchor: (handler: (next: Anchor | null) => void) => listenHere('anchor', handler),
-  /** メインのモニターの帯か。 */
-  isMain: () => getCurrentWebviewWindow().label === 'overlay',
+  onAnchor(handler: (next: Anchor | null) => void) {
+    let changed = false;
+    const listening = listenHere<Anchor | null>('anchor', (next) => {
+      changed = true;
+      handler(next);
+    });
+    // 先に尋ねると、受け取りを始めるまでに変わった分を取りこぼし、次に変わるまで古い場所に残る。
+    void listening
+      .then(() => invoke<Anchor | null>('anchor'))
+      .then((now) => {
+        if (!changed) handler(now);
+      });
+    return listening;
+  },
+  /** ほかのモニターへ移る前に届く。移った後は、必ず `onAnchor` が続く。 */
+  onLeave: (handler: () => void) => listenHere('leave', handler),
   updates: () => invoke<UpdateReport>('updates'),
   onUpdates: (handler: (next: UpdateReport) => void) => listen<UpdateReport>('updates', ({ payload }) => handler(payload)),
   checkUpdates: () => invoke<void>('check_updates'),
@@ -103,15 +116,14 @@ export function desktopLink(projects: () => ProjectName[]): Link {
     return message;
   };
   return {
-    listen({ message, lost, unreachable, replied }) {
+    listen({ message, lost, unreachable }) {
       const listening = listen<ToUi>('agent', ({ payload }) => {
         if (payload.type === 'lost') lost();
         else if (payload.type === 'unreachable') unreachable?.(payload.message);
         else message(named(payload.message));
       });
-      const replies = listen<Extract<UiMessage, { type: 'reply' }>>('replied', ({ payload }) => replied?.(payload));
-      void Promise.all([listening, replies]).then(app.attach);
-      return () => [listening, replies].forEach((stop) => void stop.then((off) => off()));
+      void listening.then(app.attach);
+      return () => void listening.then((stop) => stop());
     },
     send: (message: UiMessage) => invoke<boolean>('send', { message }),
   };
@@ -127,6 +139,11 @@ export function desktopHost(): Host {
       return () => void listening.then((stop) => stop());
     },
     openMenu: () => void invoke('open_menu'),
+    onTuck(handler) {
+      const listening = listenHere('tuck', handler);
+      return () => void listening.then((stop) => stop());
+    },
+    tucked: (on) => void invoke('tucked', { on }),
     onSay(handler) {
       const listening = listenHere('say', handler);
       return () => void listening.then((stop) => stop());

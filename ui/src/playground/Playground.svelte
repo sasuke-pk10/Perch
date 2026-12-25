@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import type { DeliveryOutcome } from '../inbox/protocol';
   import { browserHost } from '../overlay/host';
   import Perch from '../overlay/Perch.svelte';
@@ -7,23 +8,45 @@
   import { scenarios } from './scenarios';
 
   const agent = new MockAgent();
-  const host = browserHost();
+  let hidden = $state(false);
+  let menuOpen = $state(false);
+  let toggleTuck = () => {};
+  /** 右クリックのメニューは、本物では Windows のものになる。 */
+  const host = {
+    ...browserHost(),
+    openMenu: () => (menuOpen = true),
+    onTuck(handler: () => void) {
+      toggleTuck = handler;
+      return () => {};
+    },
+    tucked: (on: boolean) => (hidden = on),
+  };
   let theme = $state<'light' | 'dark'>('light');
   let look = $state<'bird' | 'dot'>('bird');
   let speed = $state(1);
   let volume = $state(0.5);
-  let second = $state(true);
+  /** 画面ごとの、タスクバーに並ぶアプリの数。 */
+  let apps = $state([6, 5]);
   let delay = $state(0);
   let outcome = $state<DeliveryOutcome>('delivered');
   let log = $state<string[]>([]);
   let focus = $state('なし');
   let jumped = $state('');
-  let editor: HTMLTextAreaElement;
+  let screens: HTMLElement;
+  let editors = $state<HTMLTextAreaElement[]>([]);
+  let working = 0;
+  let shown = $state(0);
+  let away = $state(false);
+  let place = $state({ right: 0, bottom: 0, room: null as number | null });
+  let settling: ReturnType<typeof setTimeout> | undefined;
+  /** 作業する画面が変わってから移るまでの間と、飛び立つのにかける時間。 */
+  const SETTLE = 500;
+  const TAKE_OFF = 260;
 
   agent.onlog = (line) => (log = [line, ...log].slice(0, 5));
   agent.onjump = (session) => {
     jumped = `${session.project} のターミナル`;
-    editor.focus();
+    editors[working]?.focus();
     setTimeout(() => (jumped = ''), 1800);
   };
   $effect(() => {
@@ -39,11 +62,48 @@
   }
   function trackFocus() {
     const active = document.activeElement;
-    focus = active === editor ? 'エディター' : active?.closest('.perch') ? 'Perch' : 'なし';
+    focus = active instanceof HTMLTextAreaElement && editors.includes(active) ? 'エディター' : active?.closest('.perch') ? 'Perch' : 'なし';
   }
+  function measure() {
+    const all = screens.getBoundingClientRect();
+    const bar = screens.querySelectorAll('.taskbar')[shown]!;
+    const tray = bar.querySelector('.tray')!.getBoundingClientRect();
+    const last = bar.querySelector('.apps')!.lastElementChild?.getBoundingClientRect();
+    const right = tray.left - 6;
+    place = { right: all.right - right, bottom: all.bottom - bar.getBoundingClientRect().bottom, room: right - (last?.right ?? 0) };
+  }
+  function work(index: number) {
+    working = index;
+    clearTimeout(settling);
+    settling = setTimeout(follow, SETTLE);
+  }
+  /** 本物では Windows 側が受け持つ。使っている間は移らない。 */
+  function follow() {
+    if (working === shown) return;
+    if (screens.querySelector('.perch .peek, .perch .dock:hover')) {
+      settling = setTimeout(follow, SETTLE);
+      return;
+    }
+    away = true;
+    setTimeout(() => {
+      shown = working;
+      measure();
+      requestAnimationFrame(() => (away = false));
+    }, TAKE_OFF * speed);
+  }
+  $effect(() => {
+    void apps[0];
+    void apps[1];
+    measure();
+  });
+  onMount(() => {
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  });
   const clock = new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
 </script>
 
+<svelte:window onpointerdown={({ target }) => !(target as Element).closest('.menu') && (menuOpen = false)} />
 <svelte:document onfocusin={trackFocus} onfocusout={() => setTimeout(trackFocus)} />
 
 <div class="desktop" data-theme={theme}>
@@ -60,6 +120,12 @@
       <label>流すまでの待ち <output>{delay}秒</output><input type="range" min="0" max="5" bind:value={delay} /></label>
     </section>
     <section>
+      <h2>画面</h2>
+      <p class="hint">窓をクリックすると、その画面で作業していることになります。</p>
+      <label>左の画面のアプリの数 <output>{apps[0]}</output><input type="range" min="0" max="12" bind:value={apps[0]} /></label>
+      <label>右の画面のアプリの数 <output>{apps[1]}</output><input type="range" min="0" max="12" bind:value={apps[1]} /></label>
+    </section>
+    <section>
       <h2>状態</h2>
       <label>返答の届き方
         <select bind:value={outcome}>
@@ -70,8 +136,11 @@
         </select>
       </label>
       <label class="check"><input type="checkbox" checked onchange={(event) => agent.setOnline(event.currentTarget.checked)} />WSL と接続中</label>
+      <label class="check"><input type="checkbox" onchange={(event) => agent.setReachable(!event.currentTarget.checked)} />WSL につなげない案内を出す</label>
       <div class="buttons">
         <button onclick={() => agent.answerInTerminal()}>端末側で回答する</button>
+        <button onclick={() => agent.startOne()}>CLI を1つ起動</button>
+        <button onclick={() => agent.endOne()}>CLI を1つ終了</button>
         <button onclick={() => agent.endAll()}>全 CLI を終了</button>
         <button onclick={() => agent.reset()}>最初に戻す</button>
       </div>
@@ -85,7 +154,6 @@
         <button onclick={() => chirp('done', volume)}>完了の音</button>
         <button onclick={() => chirp('error', volume)}>エラーの音</button>
       </div>
-      <label class="check"><input type="checkbox" bind:checked={second} />2つ目のモニター</label>
       <label>見た目
         <select bind:value={look}><option value="bird">鳥</option><option value="dot">ポッチ</option></select>
       </label>
@@ -95,43 +163,50 @@
     </section>
   </aside>
 
-  <main>
-    <div class="window">
-      <div class="title">notes.md<span>入力先: {focus}</span></div>
-      <textarea
-        bind:this={editor}
-        spellcheck="false"
-        aria-label="作業中のエディター"
-        value={'ここは作業中のエディターの代わりです。\n文字を打ちながらイベントを流して、入力が奪われないか確かめてください。\n\n右下の帯にカーソルを乗せると一覧が開きます。\n'}
-      ></textarea>
-      <div class="log">
-        <b>端末へ送られた返答</b>
-        {#each log as line}<p>{line}</p>{:else}<p>まだありません</p>{/each}
-      </div>
-    </div>
-    {#if second}
-      <div class="second">
-        <p>2つ目のモニター</p>
+  <main bind:this={screens}>
+    {#each ['ノート PC（メイン）', '外付けモニター'] as name, index (name)}
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div class="screen" onpointerdown={() => work(index)}>
+        <div class="window">
+          <div class="title">{name}<span>{index === 0 ? `入力先: ${focus}` : ''}</span></div>
+          <textarea
+            bind:this={editors[index]}
+            spellcheck="false"
+            aria-label="{name}のエディター"
+            value={index === 0
+              ? 'ここは作業中のエディターの代わりです。\n文字を打ちながらイベントを流して、入力が奪われないか確かめてください。\n\n右下の鳥にカーソルを乗せると一覧が開きます。\n鳥をつまんで下へ払うか、右クリックすると引っ込みます。のぞいている頭を押すと戻ります。\n'
+              : 'こちらをクリックすると、0.5秒ほどで鳥が移ってきます。\n'}
+          ></textarea>
+          {#if index === 0}
+            <div class="log">
+              <b>端末へ送られた返答</b>
+              {#each log as line}<p>{line}</p>{:else}<p>まだありません</p>{/each}
+            </div>
+          {/if}
+        </div>
         <div class="taskbar">
-          <div class="apps" aria-hidden="true">{#each { length: 3 } as _, index (index)}<i></i>{/each}</div>
+          <div class="apps" aria-hidden="true">{#each { length: apps[index]! } as _, app (app)}<i></i>{/each}</div>
           <div class="tray">
-            <Perch link={agent} {host} {theme} {look} {speed} volume={0} quiet />
+            <span aria-hidden="true">∧</span>
+            <span aria-hidden="true">あ</span>
             <span aria-hidden="true">{clock}</span>
           </div>
         </div>
       </div>
-    {/if}
+    {/each}
+    <div class="slot" style:right="{place.right}px" style:bottom="{place.bottom}px">
+      {#if menuOpen}
+        <div class="menu">
+          <button disabled>設定</button>
+          <button disabled>更新を確認</button>
+          <button onclick={() => ((menuOpen = false), toggleTuck())}>{hidden ? '鳥を呼び戻す' : '鳥を引っ込める'}</button>
+          <button disabled>Perchlet を終了</button>
+        </div>
+      {/if}
+      <Perch link={agent} {host} {theme} {look} {speed} {volume} {away} room={place.room} bar={48} />
+    </div>
     {#if jumped}<p class="jumped" role="status">{jumped}を前面に出しました</p>{/if}
   </main>
-
-  <div class="taskbar">
-    <div class="apps" aria-hidden="true">{#each { length: 5 } as _, index (index)}<i></i>{/each}</div>
-    <div class="tray">
-      <Perch link={agent} {host} {theme} {look} {speed} {volume} />
-      <span aria-hidden="true">あ</span>
-      <span aria-hidden="true">{clock}</span>
-    </div>
-  </div>
 </div>
 
 <style>
@@ -145,10 +220,10 @@
     --mute: #5a6a72;
     --line: #c8d2d7;
     display: grid;
-    grid-template: minmax(0, 1fr) 48px / 280px minmax(0, 1fr);
+    grid-template: minmax(0, 1fr) / 280px minmax(0, 1fr);
     height: 100dvh;
     color: var(--text);
-    background: linear-gradient(#9fb9c6, #d5dfe0 70%, #e3dccf);
+    background: #20292e;
     font: 13px/1.6 'BIZ UDPGothic', sans-serif;
   }
   .desktop[data-theme='dark'] {
@@ -157,7 +232,7 @@
     --text: #e5ecee;
     --mute: #9fb0b7;
     --line: #3a484f;
-    background: linear-gradient(#131d26, #2c3c47 75%, #4d4a4c);
+    background: #0b1013;
   }
   aside {
     padding: 16px;
@@ -218,42 +293,73 @@
   main {
     position: relative;
     display: flex;
-    gap: 36px;
+    gap: 14px;
     min-width: 0;
-    padding: 36px 48px;
+    padding: 14px;
   }
-  /* transform があると、中の position: fixed がこの枠に収まる。 */
-  .second {
+  .screen {
     display: flex;
-    flex: none;
     flex-direction: column;
-    justify-content: space-between;
-    width: 540px;
-    border: 8px solid #20292e;
-    border-radius: 10px;
+    min-width: 0;
+    border-radius: 6px;
+    overflow: hidden;
     background: linear-gradient(#9fb9c6, #d5dfe0);
-    transform: translateZ(0);
   }
-  [data-theme='dark'] .second {
+  .screen:first-child {
+    flex: 5;
+    align-self: flex-end;
+    height: 78%;
+  }
+  .screen:nth-child(2) {
+    flex: 6;
+  }
+  [data-theme='dark'] .screen {
     background: linear-gradient(#131d26, #2c3c47);
   }
-  .second p {
-    margin: 0;
-    padding: 10px 14px;
-    color: var(--mute);
+  .slot {
+    position: absolute;
+    display: flex;
+    align-items: flex-end;
   }
-  .second .taskbar {
-    height: 48px;
+  .menu {
+    position: absolute;
+    right: 0;
+    bottom: 54px;
+    z-index: 3;
+    display: grid;
+    width: 170px;
+    padding: 4px;
+    background: var(--face);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    box-shadow: 0 8px 24px rgb(0 0 0 / 25%);
+  }
+  .menu button {
+    padding: 6px 12px;
+    font: inherit;
+    color: inherit;
+    text-align: left;
+    background: none;
+    border: 0;
+    border-radius: 5px;
+  }
+  .menu button:not(:disabled):hover {
+    background: var(--bar);
+  }
+  .menu button:disabled {
+    opacity: 0.45;
+  }
+  .hint {
+    margin: 0 0 8px;
+    color: var(--mute);
   }
   .window {
     display: flex;
     flex-direction: column;
     flex: 1;
     min-width: 0;
-    max-width: 860px;
+    min-height: 0;
     background: var(--face);
-    border-radius: 8px;
-    box-shadow: 0 10px 40px rgb(0 0 0 / 18%);
     overflow: hidden;
   }
   .title {
@@ -294,7 +400,8 @@
     border-radius: 6px;
   }
   .taskbar {
-    grid-column: 1 / -1;
+    flex: none;
+    height: 48px;
     display: flex;
     align-items: center;
     background: var(--bar);
@@ -304,7 +411,7 @@
     flex: 1;
     display: flex;
     justify-content: center;
-    gap: 14px;
+    gap: 18px;
   }
   .apps i {
     width: 24px;
@@ -320,19 +427,10 @@
   }
   @media (max-width: 760px) {
     .desktop {
-      grid-template: 38dvh minmax(0, 1fr) 48px / minmax(0, 1fr);
+      grid-template: 38dvh minmax(0, 1fr) / minmax(0, 1fr);
     }
-    main {
-      padding: 12px;
-    }
-    .second {
+    .screen:first-child {
       display: none;
-    }
-    .apps {
-      display: none;
-    }
-    .tray {
-      margin-left: auto;
     }
   }
 </style>

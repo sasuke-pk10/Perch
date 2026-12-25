@@ -1,29 +1,29 @@
 //! 画面全体に重ねる透明な窓。見えている形だけを残すので、ほかの窓の邪魔をしない。
 
-use std::{
-    collections::HashMap,
-    sync::{Mutex, PoisonError},
-};
+use std::sync::{Mutex, PoisonError};
 
 use perch_platform::desktop::{self, Anchor, Rect, Window};
+use serde::Deserialize;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
-/// メインのモニターの窓。ほかのモニターの窓は `overlay-1` から続く。
-pub const MAIN: &str = "overlay";
+const LABEL: &str = "overlay";
+
+/// 帯のほかに開いているもの。
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Opened {
+    List,
+    Peek,
+}
 
 #[derive(Default)]
 struct State {
     anchor: Option<Anchor>,
     /// 窓の左上を原点とする、見えている部分。
     parts: Vec<Rect>,
-    open: bool,
-}
-
-/// 入力の受け取り先は、窓をいくつ重ねていても1つしかない。
-#[derive(Default)]
-struct Focus {
-    /// 入力を受け取っている帯の、窓の名前。
-    holder: Option<String>,
+    open: Option<Opened>,
+    /// 入力を受け取っているか。
+    focused: bool,
     /// 入力を受け取る前に作業していた窓。
     before: Option<Window>,
 }
@@ -31,7 +31,7 @@ struct Focus {
 #[cfg(windows)]
 impl State {
     /// 画面でのこの位置に、見えている部分があるか。
-    fn contains(&self, x: i32, y: i32) -> bool {
+    fn contains(&self, (x, y): (i32, i32)) -> bool {
         let (left, top) = self
             .anchor
             .map_or((0, 0), |anchor| (anchor.monitor.left, anchor.monitor.top));
@@ -42,14 +42,10 @@ impl State {
 }
 
 #[derive(Default)]
-pub struct Overlays {
-    /// モニターごとの窓の状態。窓の名前で引く。
-    states: Mutex<HashMap<String, State>>,
-    focus: Mutex<Focus>,
-}
+pub struct Overlay(Mutex<State>);
 
-pub fn build(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
-    WebviewWindowBuilder::new(app, label, WebviewUrl::App("overlay.html".into()))
+pub fn build(app: &AppHandle) -> tauri::Result<WebviewWindow> {
+    WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("overlay.html".into()))
         .title("Perchlet")
         .decorations(false)
         .transparent(true)
@@ -63,51 +59,46 @@ pub fn build(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
         .build()
 }
 
-/// メインの帯を少しの間伸ばして、ひとこと知らせる。
+/// 帯を少しの間伸ばして、ひとこと知らせる。
 pub fn say(app: &AppHandle, words: &str) {
-    let _ = app.emit_to(MAIN, "say", words);
+    let _ = app.emit_to(LABEL, "say", words);
 }
 
-impl Overlays {
-    fn all<T>(&self, change: impl FnOnce(&mut HashMap<String, State>) -> T) -> T {
-        change(&mut self.states.lock().unwrap_or_else(PoisonError::into_inner))
+/// メニューから、帯を引っ込めるか呼び戻す。どちらになるかは、帯の側が決めて `tucked` で返す。
+pub fn toggle_tuck(app: &AppHandle) {
+    let _ = app.emit_to(LABEL, "tuck", ());
+}
+
+impl Overlay {
+    fn with<T>(&self, change: impl FnOnce(&mut State) -> T) -> T {
+        change(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
-    fn with<T>(&self, label: &str, change: impl FnOnce(&mut State) -> T) -> T {
-        self.all(|all| change(all.entry(label.to_owned()).or_default()))
+    pub fn anchor(&self) -> Option<Anchor> {
+        self.with(|state| state.anchor)
     }
 
-    pub fn anchor(&self, window: &WebviewWindow) -> Option<Anchor> {
-        self.with(window.label(), |state| state.anchor)
-    }
-
-    /// 画面で描いている部分が変わった。`open` は、一覧か Peek が開いているか。
-    pub fn shape(&self, window: &WebviewWindow, parts: Vec<Rect>, open: bool) {
+    /// 画面で描いている部分か、開いているものが変わった。
+    pub fn shape(&self, window: &WebviewWindow, parts: Vec<Rect>, open: Option<Opened>) {
         apply_shape(window, &parts);
-        self.with(window.label(), |state| {
-            (state.parts, state.open) = (parts, open)
-        });
+        self.with(|state| (state.parts, state.open) = (parts, open));
     }
 
-    fn focus<T>(&self, change: impl FnOnce(&mut Focus) -> T) -> T {
-        change(&mut self.focus.lock().unwrap_or_else(PoisonError::into_inner))
-    }
-
-    /// メインの帯が見えていて、ひとこと知らせられるか。
+    /// 帯が見えていて、ひとこと知らせられるか。鳥がいない間は、見えている部分がない。
     pub fn can_say(&self) -> bool {
-        self.with(MAIN, |state| {
-            !state.open && state.anchor.is_some_and(|anchor| !anchor.covered)
+        self.with(|state| {
+            state.open.is_none()
+                && !state.parts.is_empty()
+                && state.anchor.is_some_and(|anchor| !anchor.covered)
         })
     }
 
-    /// 前からこの窓で入力していたら true。
+    /// 前から入力していたら true。
     pub fn take_focus(&self, window: &WebviewWindow) -> bool {
         let front = desktop::front_window();
-        let held = self.focus(|focus| {
-            let last = focus.holder.replace(window.label().to_owned());
-            let held = front.is_none() && last.as_deref() == Some(window.label());
-            focus.before = front.or(focus.before);
-            held
+        let held = self.with(|state| {
+            state.before = front.or(state.before);
+            std::mem::replace(&mut state.focused, true) && front.is_none()
         });
         accept_focus(window, true);
         let _ = window.set_focus();
@@ -116,14 +107,15 @@ impl Overlays {
 
     /// 別の窓を開くので、作業していた窓へは戻さない。
     pub fn forget_focus(&self) {
-        self.focus(|focus| focus.before = None);
+        self.with(|state| state.before = None);
     }
 
-    /// 入力を終えたら、作業していた窓へ戻す。ほかの帯へ入力が移った後なら、何もしない。
+    /// 入力を終えたら、作業していた窓へ戻す。
     pub fn return_focus(&self, window: &WebviewWindow) {
-        let before = self.focus(|focus| {
-            focus.holder.take_if(|holder| holder == window.label())?;
-            focus.before.take()
+        let before = self.with(|state| {
+            std::mem::take(&mut state.focused)
+                .then(|| state.before.take())
+                .flatten()
         });
         accept_focus(window, false);
         // 利用者が自分で別の窓へ移っていれば、引き戻さない。
@@ -161,82 +153,71 @@ fn apply_shape(_window: &WebviewWindow, _parts: &[Rect]) {}
 #[cfg(not(windows))]
 fn accept_focus(_window: &WebviewWindow, _accept: bool) {}
 
-/// 1つのモニターのタスクバーに重ねている窓。
+/// 鳥が飛び立って見えなくなるまでの時間。Band.svelte の動きは、この間に終わる。
 #[cfg(windows)]
-struct Strip {
-    label: String,
-    system: desktop::Overlay,
-    anchor: Option<Anchor>,
-}
+const TAKE_OFF: std::time::Duration = std::time::Duration::from_millis(260);
 
-#[cfg(windows)]
-impl Strip {
-    fn open(app: &AppHandle, index: usize) -> Option<Self> {
-        let label = match index {
-            0 => MAIN.to_owned(),
-            _ => format!("{MAIN}-{index}"),
-        };
-        let window = match app.get_webview_window(&label) {
-            Some(window) => window,
-            None => build(app, &label).ok()?,
-        };
-        let system = system(&window)?;
-        let (done, shown) = std::sync::mpsc::channel();
-        // ほかのスレッドから頼んだ表示は後回しにされ、先に決めた窓の種類を消してしまう。
-        app.run_on_main_thread(move || {
-            system.accept_focus(false);
-            system.shape(&[]);
-            let _ = window.show();
-            // 表示する時に、窓の種類が作り直されることがある。
-            system.accept_focus(false);
-            let _ = done.send(());
-        })
-        .ok()?;
-        shown.recv().ok()?;
-        Some(Self {
-            label,
-            system,
-            anchor: None,
-        })
-    }
-
-    fn follow(&mut self, app: &AppHandle, anchor: Option<Anchor>) {
-        if anchor != self.anchor {
-            self.anchor = anchor;
-            app.state::<Overlays>()
-                .with(&self.label, |state| state.anchor = anchor);
-            let _ = app.emit_to(&self.label, "anchor", anchor);
-        }
-        if let Some(anchor) = anchor
-            && !self.system.is_at(anchor.monitor)
-        {
-            self.system.place(anchor.monitor);
-        }
-        self.system.keep_on_top();
-    }
-}
-
-/// タスクバーの変化に合わせて窓を置き直し、最前面を保つ。
+/// 作業しているモニターのタスクバーに合わせて窓を置き直し、最前面を保つ。
 #[cfg(windows)]
 pub fn follow(app: &AppHandle) {
-    use std::{thread, time::Duration};
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
 
-    let (handle, mut strips) = (app.clone(), Vec::<Strip>::new());
+    use crate::{
+        roost::{Roost, Step},
+        settings::Store,
+    };
+
+    let Some(window) = app.get_webview_window(LABEL) else {
+        return;
+    };
+    let Some(system) = system(&window) else {
+        return;
+    };
+    system.accept_focus(false);
+    system.shape(&[]);
+    let _ = window.show();
+    // 表示する時に、窓の種類が作り直されることがある。
+    system.accept_focus(false);
+
+    let (handle, mut roost, mut last) = (app.clone(), Roost::default(), None);
     desktop::watch(move || {
-        let mut anchors = vec![desktop::main_anchor()];
-        if handle.state::<crate::settings::Store>().get().every_monitor {
-            anchors.extend(desktop::other_anchors().into_iter().map(Some));
+        let overlay = handle.state::<Overlay>();
+        let mut anchors: Vec<Anchor> = desktop::main_anchor().into_iter().collect();
+        if handle.state::<Store>().get().follow_screen {
+            anchors.extend(desktop::other_anchors());
         }
-        while strips.len() < anchors.len() {
-            let Some(strip) = Strip::open(&handle, strips.len()) else {
-                break;
-            };
-            strips.push(strip);
+        // 一覧は閉じてからついて行く。計画は、読みながら別のモニターで作業できるように残す。
+        let busy = overlay.with(|state| {
+            state.open == Some(Opened::Peek)
+                || desktop::cursor().is_some_and(|cursor| state.contains(cursor))
+        });
+        let step = roost.step(&anchors, desktop::working_monitor(), busy, Instant::now());
+        let flying = matches!(step, Step::Fly(_));
+        let anchor = match step {
+            Step::Stay(anchor) => anchor,
+            Step::Fly(anchor) => {
+                let _ = handle.emit_to(LABEL, "leave", ());
+                thread::sleep(TAKE_OFF);
+                Some(anchor)
+            }
+        };
+        if let Some(anchor) = anchor {
+            // 倍率の違うモニターへ移した時は、大きさを合わせ直すのにもう一度要る。
+            for _ in 0..2 {
+                if !system.is_at(anchor.monitor) {
+                    system.place(anchor.monitor);
+                }
+            }
         }
-        // 外したモニターの分は、つなぎ直した時のために隠して残す。
-        for (index, strip) in strips.iter_mut().enumerate() {
-            strip.follow(&handle, anchors.get(index).copied().flatten());
+        if flying || anchor != last {
+            last = anchor;
+            overlay.with(|state| state.anchor = anchor);
+            let _ = handle.emit_to(LABEL, "anchor", anchor);
         }
+        system.keep_on_top();
     });
 
     let handle = app.clone();
@@ -244,17 +225,14 @@ pub fn follow(app: &AppHandle) {
         loop {
             thread::sleep(Duration::from_millis(80));
             // 閉じている間も読み、古い押下を次に持ち越さない。
-            let Some((x, y)) = desktop::clicked() else {
+            let Some(at) = desktop::clicked() else {
                 continue;
             };
-            let missed: Vec<String> = handle.state::<Overlays>().all(|all| {
-                all.iter()
-                    .filter(|(_, state)| state.open && !state.contains(x, y))
-                    .map(|(label, _)| label.clone())
-                    .collect()
-            });
-            for label in missed {
-                let _ = handle.emit_to(label, "clicked-outside", ());
+            if handle
+                .state::<Overlay>()
+                .with(|state| state.open.is_some() && !state.contains(at))
+            {
+                let _ = handle.emit_to(LABEL, "clicked-outside", ());
             }
         }
     });
@@ -265,7 +243,7 @@ pub fn follow(app: &AppHandle) {
 pub fn follow(app: &AppHandle) {
     use std::{thread, time::Duration};
 
-    let Some(window) = app.get_webview_window(MAIN) else {
+    let Some(window) = app.get_webview_window(LABEL) else {
         return;
     };
     let Ok(Some(monitor)) = window.primary_monitor() else {
@@ -282,9 +260,9 @@ pub fn follow(app: &AppHandle) {
     let _ = window.set_size(area.size);
     let _ = window.show();
     let anchor = desktop::anchor_in(rect, monitor.scale_factor());
-    app.state::<Overlays>()
-        .with(MAIN, |state| state.anchor = Some(anchor));
-    let _ = app.emit_to(MAIN, "anchor", Some(anchor));
+    app.state::<Overlay>()
+        .with(|state| state.anchor = Some(anchor));
+    let _ = app.emit_to(LABEL, "anchor", Some(anchor));
     let app = app.clone();
     thread::spawn(move || {
         let mut through = None;
@@ -294,10 +272,9 @@ pub fn follow(app: &AppHandle) {
                 continue;
             };
             let (x, y) = (cursor.x as i32 - rect.left, cursor.y as i32 - rect.top);
-            let overlay = app.state::<Overlays>();
-            let inside = overlay.with(MAIN, |state| {
-                state.parts.iter().any(|part| part.contains(x, y))
-            });
+            let inside = app
+                .state::<Overlay>()
+                .with(|state| state.parts.iter().any(|part| part.contains(x, y)));
             if through != Some(!inside) {
                 through = Some(!inside);
                 let _ = window.set_ignore_cursor_events(!inside);

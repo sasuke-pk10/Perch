@@ -6,27 +6,29 @@
 
   interface Props {
     settings: Settings;
-    anchor: Anchor | null;
   }
-  let { settings: first, anchor: firstAnchor }: Props = $props();
+  let { settings: first }: Props = $props();
   // svelte-ignore state_referenced_locally
   let settings = $state.raw(first);
-  // svelte-ignore state_referenced_locally
-  let anchor = $state.raw(firstAnchor);
+  let anchor = $state.raw<Anchor | null>(null);
   const link = desktopLink(() => settings.projects);
   const host = desktopHost();
-  const isMain = app.isMain();
+  let away = $state(false);
 
-  /** タスクバーを自動的に隠す設定では、画面の下端に浮かべる。 */
+  /** 隠れているなど、下端にタスクバーがない時も、この高さの所に浮かべる。 */
   const MIN_HEIGHT = 48;
+  /** 右隣のアイコンとのすき間。 */
+  const GAP = 6;
   const place = $derived.by(() => {
     if (!anchor || anchor.covered) return undefined;
     const css = (size: number) => size / (devicePixelRatio.current ?? 1);
     const taskbar = css(anchor.taskbar.bottom - anchor.taskbar.top);
+    const floating = taskbar < MIN_HEIGHT / 2;
     return {
-      floating: taskbar < MIN_HEIGHT / 2,
-      right: css(anchor.monitor.right - anchor.right),
-      height: Math.max(MIN_HEIGHT, taskbar),
+      floating,
+      right: css(anchor.monitor.right - anchor.right) + GAP,
+      room: anchor.room === null ? null : css(anchor.room) - GAP,
+      bar: floating ? MIN_HEIGHT : taskbar,
     };
   });
 
@@ -37,14 +39,19 @@
         // 変えた名前を、届いているものにも付け直す。
         void app.attach();
       }),
-      app.onAnchor((next) => (anchor = next)),
+      app.onLeave(() => (away = true)),
+      app.onAnchor((next) => {
+        anchor = next;
+        // 移った先に置いてから、降りる動きを始める。
+        requestAnimationFrame(() => (away = false));
+      }),
     ];
     return () => stops.forEach((stop) => void stop.then((off) => off()));
   });
 </script>
 
-<div class={['slot', { hidden: !place }]} style:right="{place?.right ?? 0}px" style:height="{place?.height ?? MIN_HEIGHT}px">
-  <Perch {link} {host} theme={anchor?.dark ? 'dark' : 'light'} look={settings.look} floating={place?.floating} volume={isMain ? settings.volume : 0} quiet={!isMain} />
+<div class={['slot', { hidden: !place }]} style:right="{place?.right ?? 0}px">
+  <Perch {link} {host} theme={anchor?.dark ? 'dark' : 'light'} look={settings.look} floating={place?.floating} bar={place?.bar} room={place?.room} {away} hidden={!place} volume={settings.volume} />
 </div>
 
 <style>
@@ -62,8 +69,7 @@
     position: fixed;
     bottom: 0;
     display: flex;
-    align-items: center;
-    padding-right: 6px;
+    align-items: flex-end;
   }
   .hidden {
     display: none;

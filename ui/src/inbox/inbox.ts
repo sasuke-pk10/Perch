@@ -55,8 +55,6 @@ export function receive(inbox: Inbox, message: AgentMessage): Inbox {
 }
 
 export function replySent(inbox: Inbox, replyId: string, itemId: string, answer: Answer): Inbox {
-  // ほかのモニターの帯へ伝えた知らせは、答えた帯にも戻ってくる。
-  if (inbox.deliveries[itemId]?.replyId === replyId) return inbox;
   return withDelivery(inbox, itemId, { replyId, state: 'sending', answer });
 }
 

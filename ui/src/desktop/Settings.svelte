@@ -76,7 +76,7 @@
       if (installed[name]) await Promise.all(callers.map(([cli]) => readHooks(name, cli)));
       note[name] =
         action === 'install'
-          ? '入れました。新しく開いたターミナルから、いつものコマンドで使えます。'
+          ? '入れました。新しく開いたターミナルから、いつものコマンドで使えます。起動するとタスクバーの端に鳥がとまり、動いていない間は何も出ません。'
           : '取り除きました。シェルの設定も元に戻しています。';
     } catch (error) {
       // 一部だけ終わっていることがあるので、いまの状態を見直す。
@@ -213,10 +213,10 @@
     </div>
     <div class="row">
       <label class="switch">
-        <input type="checkbox" bind:checked={settings.everyMonitor} onchange={save} />
-        メイン以外のモニターにも出す
+        <input type="checkbox" bind:checked={settings.followScreen} onchange={save} />
+        作業しているモニターに出す
       </label>
-      <p class="need">ほかのモニターでは鳥が1羽だけ眠っていて、質問や完了が届くと、呼んだ鳥がとまりに来ます。Windows の設定で、そのモニターにタスクバーを出している必要があります。</p>
+      <p class="need">ほかのモニターで窓を使い始めると、少し待ってから飛んで移ります。オフにすると、いつもメインのモニターに出します。Windows の設定で、すべてのモニターにタスクバーを出している必要があります。</p>
     </div>
   </section>
 

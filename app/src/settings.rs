@@ -11,8 +11,8 @@ pub struct Settings {
     pub look: String,
     pub volume: f64,
     pub projects: Vec<ProjectName>,
-    /// メイン以外のモニターのタスクバーにも帯を出す。
-    pub every_monitor: bool,
+    /// 作業しているモニターへ移る。false ならいつもメインに出す。
+    pub follow_screen: bool,
     pub auto_check: bool,
     pub check_every: CheckEvery,
 }
@@ -51,7 +51,7 @@ impl Default for Settings {
             look: "bird".into(),
             volume: 0.5,
             projects: Vec::new(),
-            every_monitor: true,
+            follow_screen: true,
             auto_check: true,
             check_every: CheckEvery::Day,
         }
@@ -126,7 +126,7 @@ mod tests {
         .unwrap();
         let old = Store::open(path.clone()).get();
         assert_eq!((old.look.as_str(), old.projects.len()), ("dot", 1));
-        assert!(old.every_monitor && old.auto_check);
+        assert!(old.follow_screen && old.auto_check);
         fs::write(&path, "壊れた").unwrap();
         assert_eq!(Store::open(path.clone()).get(), Settings::default());
         fs::remove_file(path).unwrap();

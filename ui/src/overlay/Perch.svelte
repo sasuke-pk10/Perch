@@ -11,9 +11,10 @@
   import { emptyDraft, isStarted, type Draft } from './drafts';
   import { provideHost, type Host } from './host';
   import type { Link } from './link';
-  import { unfurl } from './motion';
+  import { ARRIVE, LEAVE, unfurl } from './motion';
   import Peek from './Peek.svelte';
   import Row from './Row.svelte';
+  import { seatFor, type Seat } from './seat';
   import { trackShape } from './shape';
   import { chirp } from './sound';
   import './tokens.css';
@@ -28,10 +29,16 @@
     volume?: number;
     /** タスクバーの上でなく、ほかの窓の上に浮かんでいるか。 */
     floating?: boolean;
-    /** メイン以外のモニターの帯。ふだんは鳥が1羽眠るだけで、用がある時だけ呼んだ鳥がとまりに来る。 */
-    quiet?: boolean;
+    /** 下に敷くタスクバーの高さ。 */
+    bar?: number;
+    /** 帯の右端から隣のアイコンまでの幅。読めなければ null。 */
+    room?: number | null;
+    /** ほかのモニターへ飛び立っているか。 */
+    away?: boolean;
+    /** 全画面などで、帯ごと見えないか。 */
+    hidden?: boolean;
   }
-  let { link, host, theme = 'light', look = 'bird', speed: chosenSpeed = 1, volume = 0.5, floating = false, quiet = false }: Props = $props();
+  let { link, host, theme = 'light', look = 'bird', speed: chosenSpeed = 1, volume = 0.5, floating = false, bar = 48, room = null, away = false, hidden = false }: Props = $props();
   // svelte-ignore state_referenced_locally
   provideHost(host);
   const speed = $derived(prefersReducedMotion.current ? 0 : chosenSpeed);
@@ -41,6 +48,8 @@
   const ANNOUNCE_FOR = 3200;
   /** WSL 側は届くとすぐに項目を消すので、何と答えたかを読める間だけ残す。 */
   const SHOW_DELIVERED = 1400;
+  /** 引っ込めている時に知らせた後、縮んで元の所へ戻るのを待ってからもぐる。 */
+  const DIVE_AFTER = 520;
 
   let inbox = $state.raw<Inbox>(emptyInbox);
   let listOpen = $state(false);
@@ -52,10 +61,18 @@
   let label = $state('');
   let unreachable = $state.raw<Record<string, string>>({});
   let now = $state(Date.now());
+  let width = $state(0);
+  let hovered = $state(false);
+  /** 利用者が引っ込めているか。知らせる間と一覧を開いている間だけ、出てくる。 */
+  let tucked = $state(false);
+  let under = $state(false);
+  let seat = $state<Seat>('bar');
   let root: HTMLElement;
   let hoverTimer: ReturnType<typeof setTimeout> | undefined;
   let labelTimer: ReturnType<typeof setTimeout> | undefined;
   let arrivals: Item[] = [];
+  /** 見えない間に届いた分。見えるようになってから知らせる。 */
+  let missed: Item[] = [];
 
   const rows = $derived(
     inOrder(inbox.items).flatMap((item) => {
@@ -70,6 +87,8 @@
   const colors = $derived(plumageFor(inbox.sessions.map((session) => session.project)));
   const pendingCount = $derived(pendingItems(inbox).length);
   const peeking = $derived(inbox.items.find((item) => item.id === peekItem && !isSettled(inbox, item)));
+  /** 一覧にだけ出る案内がある間は、鳥がいなくても帯を出しておく。 */
+  const troubled = $derived(inbox.connection === 'incompatible' || Object.keys(unreachable).length > 0);
   const sessionOf = (item: Item) => inbox.sessions.find((session) => session.id === item.sessionId);
 
   onMount(() => {
@@ -87,7 +106,6 @@
         if (added.length > 0 && inbox.connection !== 'incompatible') announce(added);
         if (message.type === 'delivery' && message.outcome !== 'delivered') failed(message);
       },
-      replied: ({ replyId, itemId, answer }) => (inbox = replySent(inbox, replyId, itemId, answer)),
       unreachable: (reasons) => (unreachable = reasons),
       lost: () => (inbox = disconnected(inbox)),
     });
@@ -96,12 +114,14 @@
     const stopSaying = host.onSay((words) => {
       if (!listOpen && !peekItem) say(words);
     });
+    const stopTucking = host.onTuck(() => (tucked ? recall() : tuck()));
     const clock = setInterval(() => (now = Date.now()), 20_000);
     return () => {
       stop();
       stopTracking();
       stopOutside();
       stopSaying();
+      stopTucking();
       clearInterval(clock);
       clearTimeout(hoverTimer);
       clearTimeout(labelTimer);
@@ -118,6 +138,51 @@
     if (peekItem && !peeking) peekItem = undefined;
   });
 
+  // 使っている間に足元が動くと、押し間違える。
+  $effect(() => {
+    if (hovered || listOpen || peekItem) return;
+    seat = floating ? 'bar' : seatFor(room, width);
+  });
+
+  /** 鳥も知らせもない間は、帯ごと出さない。最後の1羽が飛び去るまでは残す。 */
+  let vacant = $state(true);
+  $effect.pre(() => {
+    if (inbox.sessions.length > 0 || troubled || label || listOpen || peekItem) {
+      vacant = false;
+      return;
+    }
+    const timer = setTimeout(() => (vacant = true), LEAVE * speed);
+    return () => clearTimeout(timer);
+  });
+
+  let wasVacant = true;
+  $effect(() => {
+    const fresh = wasVacant;
+    wasVacant = vacant;
+    if (!tucked || vacant || label || listOpen || peekItem) {
+      under = false;
+      return;
+    }
+    // 1羽目は、とまるところを見せてからもぐる。
+    const timer = setTimeout(() => (under = true), (DIVE_AFTER + (fresh ? ARRIVE : 0)) * speed);
+    return () => clearTimeout(timer);
+  });
+
+  $effect(() => {
+    if (hidden) return;
+    untrack(() => {
+      const left = missed.filter(({ id }) => pendingItems(inbox).some((item) => item.id === id));
+      missed = [];
+      if (left.some(({ id }) => inbox.deliveries[id])) warn();
+      else if (left.length > 0) show(left);
+    });
+  });
+
+  // 書きかけは残るので、移った先で続きを書ける。
+  $effect(() => {
+    if (away) untrack(() => listOpen && !peekItem && closeList());
+  });
+
   /** 最後の1件が片付いたら、空の一覧を残さない。何もない時に利用者が開いた一覧は、そのままにする。 */
   let hadRows = false;
   $effect(() => {
@@ -131,6 +196,10 @@
     now = Date.now();
     chirp(items[0]!.kind, volume);
     if (listOpen || peekItem) return;
+    if (hidden) missed = [...missed, ...items];
+    else show(items);
+  }
+  function show(items: Item[]) {
     arrivals = label ? [...arrivals, ...items] : items;
     say(announcement(arrivals, (entry) => sessionOf(entry)?.project ?? ''));
   }
@@ -144,6 +213,10 @@
     if (inbox.deliveries[itemId]?.replyId !== replyId || listOpen || peekItem) return;
     openItem = itemId;
     chirp('error', volume);
+    if (hidden) missed = [...missed, ...inbox.items.filter(({ id }) => id === itemId)];
+    else warn();
+  }
+  function warn() {
     arrivals = [];
     say('返答を確かめてください');
   }
@@ -163,14 +236,28 @@
     openItem ??= undefined;
     host.returnFocus();
   }
+  function tuck() {
+    clearTimeout(labelTimer);
+    peekItem = undefined;
+    closeList();
+    tucked = true;
+    under = true;
+    host.tucked(true);
+  }
+  function recall() {
+    tucked = false;
+    host.tucked(false);
+  }
   const writing = () => root.contains(document.activeElement) && document.activeElement instanceof HTMLTextAreaElement;
 
   const isSent = (id: string) => ['sending', 'delivered'].includes(inbox.deliveries[id]?.state ?? '');
   function enter() {
+    hovered = true;
     clearTimeout(hoverTimer);
-    if (!listOpen) hoverTimer = setTimeout(openList, OPEN_DELAY);
+    if (!listOpen && !under) hoverTimer = setTimeout(openList, OPEN_DELAY);
   }
   function leave() {
+    hovered = false;
     clearTimeout(hoverTimer);
     hoverTimer = setTimeout(() => {
       // 答えると一覧が縮んでカーソルが外れる。何と答えたかを読める間は待つ。
@@ -184,7 +271,8 @@
     host.openMenu();
   }
   function clickBand() {
-    if (listOpen && pinned) closeList();
+    if (under) recall();
+    else if (listOpen && pinned) closeList();
     else {
       openList();
       pinned = true;
@@ -247,7 +335,7 @@
   onmousedown={keepFocus}
 >
   {#if peeking && sessionOf(peeking)}
-    <div class="stage">
+    <div class={['stage', seat]}>
       <Peek
         {inbox} {speed} {look}
         item={peeking}
@@ -261,7 +349,7 @@
     </div>
   {/if}
 
-  <div class="dock" onpointerenter={enter} onpointerleave={leave}>
+  <div class={['dock', seat]} style:--bar="{bar}px" onpointerenter={enter} onpointerleave={leave}>
     {#if listOpen && !peekItem}
       <section class="list" aria-label="未処理の一覧" transition:unfurl={{ duration: 240 * speed }}>
         {#if inbox.connection === 'lost'}
@@ -292,7 +380,8 @@
               />
           </div>
         {/each}
-        {#if rows.length === 0}
+        <!-- つながらない間は、起動しても現れない。 -->
+        {#if rows.length === 0 && (inbox.sessions.length > 0 || !troubled)}
           <p class="quiet">
             {inbox.sessions.length > 0
               ? `${inbox.sessions.length}つのエージェントが作業中です。届いた質問や完了はここに溜まります。`
@@ -301,7 +390,7 @@
         {/if}
       </section>
     {/if}
-    <Band {floating} {quiet} {inbox} {colors} {label} {speed} {look} expanded={listOpen} onclick={clickBand} onmenu={openMenu} />
+    <Band {floating} {seat} {away} {under} {vacant} {troubled} ontuck={tuck} bind:width {inbox} {colors} {label} {speed} {look} expanded={listOpen} onclick={clickBand} onmenu={openMenu} />
   </div>
   <span class="live" role="status">{label}</span>
   <span class="live">未処理 {pendingCount}</span>
@@ -309,8 +398,17 @@
 
 <style>
   .dock {
+    /* 帯の下端から、足元の線の上端まで。 */
+    --foot: 7.9px;
+    --rise: max(0px, (var(--bar) - 40px) / 2);
     position: relative;
     display: flex;
+    margin-bottom: var(--rise);
+    transition: margin calc(var(--t) * 460ms) var(--settle);
+  }
+  /* 帯の足元の線を、タスクバーの上端に重ねる。 */
+  .dock.edge {
+    --rise: calc(var(--bar) - var(--foot));
   }
   .list {
     position: absolute;
@@ -338,7 +436,7 @@
     .list {
       position: fixed;
       right: 12px;
-      bottom: 58px;
+      bottom: calc(var(--rise) + 50px);
     }
   }
   .banner {
@@ -360,6 +458,10 @@
     align-items: center;
     justify-content: center;
     pointer-events: none;
+  }
+  /* 縁にとまっている鳥に重ねない。 */
+  .stage.edge {
+    bottom: 84px;
   }
   .stage > :global(*) {
     pointer-events: auto;

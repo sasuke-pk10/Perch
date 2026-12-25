@@ -3,6 +3,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod overlay;
+#[cfg(any(windows, test))]
+mod roost;
 mod settings;
 mod updates;
 
@@ -12,7 +14,7 @@ use std::{
     sync::{Mutex, PoisonError},
 };
 
-use overlay::Overlays;
+use overlay::{Opened, Overlay};
 use perch_platform::{
     desktop::{self, Anchor, Rect, Window},
     hub::{Hub, ToUi},
@@ -32,6 +34,9 @@ use tauri::{
 use updates::{Report, Updates};
 
 const SETTINGS: &str = "settings";
+/// メニューの、帯を引っ込める項目の文。
+const TUCK: &str = "鳥を引っ込める";
+const RECALL: &str = "鳥を呼び戻す";
 
 /// セッションごとの、利用者が最後に使っていた窓。
 #[derive(Default)]
@@ -103,46 +108,49 @@ fn attach(link: State<'_, Link>) {
 }
 
 #[tauri::command]
-fn send(
-    app: AppHandle,
-    message: UiMessage,
-    link: State<'_, Link>,
-    places: State<'_, Places>,
-) -> bool {
+fn send(message: UiMessage, link: State<'_, Link>, places: State<'_, Places>) -> bool {
     if let UiMessage::Jump { session_id } = &message {
         return places.jump(session_id);
-    }
-    if let UiMessage::Reply { .. } = &message {
-        // ほかのモニターの帯にも、同じ項目へ答えたことを伝える。
-        let _ = app.emit("replied", &message);
     }
     link.send(message);
     true
 }
 
 #[tauri::command]
-fn anchor(window: WebviewWindow, overlay: State<'_, Overlays>) -> Option<Anchor> {
-    overlay.anchor(&window)
+fn anchor(overlay: State<'_, Overlay>) -> Option<Anchor> {
+    overlay.anchor()
 }
 
 #[tauri::command]
-fn shape(window: WebviewWindow, overlay: State<'_, Overlays>, parts: Vec<Rect>, open: bool) {
+fn shape(
+    window: WebviewWindow,
+    overlay: State<'_, Overlay>,
+    parts: Vec<Rect>,
+    open: Option<Opened>,
+) {
     overlay.shape(&window, parts, open);
 }
 
+struct Tuck(MenuItem<Wry>);
+
 #[tauri::command]
-fn take_focus(window: WebviewWindow, overlay: State<'_, Overlays>) {
+fn tucked(item: State<'_, Tuck>, on: bool) {
+    let _ = item.0.set_text(if on { RECALL } else { TUCK });
+}
+
+#[tauri::command]
+fn take_focus(window: WebviewWindow, overlay: State<'_, Overlay>) {
     overlay.take_focus(&window);
 }
 
 #[tauri::command]
-fn return_focus(window: WebviewWindow, overlay: State<'_, Overlays>) {
+fn return_focus(window: WebviewWindow, overlay: State<'_, Overlay>) {
     overlay.return_focus(&window);
 }
 
 /// 帯を右クリックした時のメニュー。閉じるまで戻らない。
 #[tauri::command(async)]
-fn open_menu(window: WebviewWindow, overlay: State<'_, Overlays>, menu: State<'_, Menu<Wry>>) {
+fn open_menu(window: WebviewWindow, overlay: State<'_, Overlay>, menu: State<'_, Menu<Wry>>) {
     let writing = overlay.take_focus(&window);
     let _ = window.popup_menu(&*menu);
     // 選んだ項目の知らせは先に並んでいるので、1往復すれば処理が済んでいる。
@@ -260,7 +268,7 @@ fn open_settings(app: &AppHandle, section: &str) {
 
 /// 窓を作る処理は、メニューの知らせを受けたスレッドの上では待ち合わせで固まることがある。
 fn later(app: &AppHandle, run: impl FnOnce(&AppHandle) + Send + 'static) {
-    app.state::<Overlays>().forget_focus();
+    app.state::<Overlay>().forget_focus();
     let app = app.clone();
     std::thread::spawn(move || run(&app));
 }
@@ -281,7 +289,7 @@ fn main() {
             open_settings(app, "");
         }))
         .plugin(tauri_plugin_opener::init())
-        .manage(Overlays::default())
+        .manage(Overlay::default())
         .manage(Places::default())
         .invoke_handler(tauri::generate_handler![
             attach,
@@ -291,6 +299,7 @@ fn main() {
             take_focus,
             return_focus,
             open_menu,
+            tucked,
             open_link,
             settings,
             save_settings,
@@ -339,17 +348,19 @@ fn main() {
             })?;
             app.manage(link);
 
-            overlay::build(app.handle(), overlay::MAIN)?;
+            overlay::build(app.handle())?;
             overlay::follow(app.handle());
             updates::follow(app.handle());
 
             let open = MenuItem::with_id(app, "settings", "設定", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Perchlet を終了", true, None::<&str>)?;
             let update = MenuItem::with_id(app, "update", "更新を確認", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &update, &quit])?;
+            let tuck = MenuItem::with_id(app, "tuck", TUCK, true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open, &update, &tuck, &quit])?;
             // 帯の右クリックでも、同じものを出す。
             app.manage(menu.clone());
             app.manage(update);
+            app.manage(Tuck(tuck));
             TrayIconBuilder::new()
                 .icon(small_icon(app.handle()))
                 .tooltip("Perchlet")
@@ -368,6 +379,7 @@ fn main() {
                             }
                         });
                     }
+                    "tuck" => overlay::toggle_tuck(app),
                     "quit" => app.exit(0),
                     _ => {}
                 })

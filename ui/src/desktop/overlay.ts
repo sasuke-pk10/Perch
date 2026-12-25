@@ -5,5 +5,4 @@ import { mount } from 'svelte';
 import { app } from './app';
 import Overlay from './Overlay.svelte';
 
-const [settings, anchor] = await Promise.all([app.settings(), app.anchor()]);
-mount(Overlay, { target: document.body, props: { settings, anchor } });
+mount(Overlay, { target: document.body, props: { settings: await app.settings() } });

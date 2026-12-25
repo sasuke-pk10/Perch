@@ -14,6 +14,7 @@ pub fn anchor_in(monitor: Rect, scale: f64) -> Anchor {
             ..monitor
         },
         right: monitor.right - scaled(TRAY),
+        room: Some(monitor.width() / 2),
         dark: false,
         covered: false,
     }

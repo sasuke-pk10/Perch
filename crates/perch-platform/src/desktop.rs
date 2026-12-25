@@ -39,10 +39,13 @@ impl Rect {
 #[serde(rename_all = "camelCase")]
 pub struct Anchor {
     pub monitor: Rect,
-    /// タスクバーが画面に出ている部分。
+    /// 画面の下端にあるタスクバーの、見えている部分。上や左右にある時は、浮かべる合図として、
+    /// 下端の高さ0の矩形にする。
     pub taskbar: Rect,
     /// 帯の右端。時計や通知領域の左隣になる。
     pub right: i32,
+    /// `right` から、隣にあるアプリのアイコンまでの幅。読み取れなければ None。
+    pub room: Option<i32>,
     pub dark: bool,
     /// 全画面の動画やゲームが前にある間は、帯も隠す。
     pub covered: bool,
