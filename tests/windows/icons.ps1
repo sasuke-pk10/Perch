@@ -5,7 +5,7 @@ Add-Type -Namespace Win32 -Name Theme -MemberDefinition @'
 [DllImport("user32.dll", CharSet = CharSet.Unicode)]
 public static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr w, string l, uint flags, uint wait, out IntPtr result);
 [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-public static extern IntPtr FindWindow(string kind, string title);
+public static extern IntPtr FindWindow(IntPtr kind, string title);
 [DllImport("user32.dll")]
 public static extern bool MoveWindow(IntPtr window, int x, int y, int width, int height, bool repaint);
 [DllImport("user32.dll")]
@@ -28,7 +28,7 @@ Get-ChildItem 'HKCU:\Control Panel\NotifyIconSettings' -ErrorAction SilentlyCont
   Where-Object { $_.GetValue('ExecutablePath') -like '*Perch.exe' } |
   ForEach-Object { Set-ItemProperty $_.PSPath IsPromoted 1 -Type DWord }
 # 設定の窓が、タスクバーのボタンを覆わないようにする。
-$window = [Win32.Theme]::FindWindow($null, 'Perchlet の設定')
+$window = [Win32.Theme]::FindWindow([IntPtr]::Zero, 'Perchlet の設定')
 if ($window -eq [IntPtr]::Zero) { throw '設定の窓がない' }
 [Win32.Theme]::MoveWindow($window, 100, 0, 560, 600, $true) | Out-Null
 New-Item icons -ItemType Directory -Force | Out-Null
