@@ -26,6 +26,7 @@ foreach ($i in 1..5) {
 if (-not $placed) { throw 'WSL から合図を置けない' }
 Until 'WSL の合図が届く' 10 { -not (Test-Path "$wake\$distro") }
 
+& "$PSScriptRoot/icons.ps1"
 python tests/windows/update.py
 if ($LASTEXITCODE) { throw '更新の確認が返らない' }
 

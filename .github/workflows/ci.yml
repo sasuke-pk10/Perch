@@ -161,6 +161,11 @@ jobs:
       - run: ./tests/windows/msix.ps1
         env:
           PYTHONUTF8: 1
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: icons
+          path: icons
 
   # 開き直しは Windows Server では働かない。Windows 11 のランナーは arm64 だけなので、x64 の Perch をそのまま動かす。
   reopen:
@@ -176,8 +181,3 @@ jobs:
       - run: ./tests/windows/reopen.ps1
         env:
           PYTHONUTF8: 1
-      - if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: icons
-          path: icons

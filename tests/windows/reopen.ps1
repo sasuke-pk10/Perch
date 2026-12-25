@@ -30,7 +30,6 @@ $size, $flags = [uint32]1024, [uint32]0
 $answer = [Win32.Restart]::GetApplicationRestartSettings($old.Handle, [System.Text.StringBuilder]::new(1024), [ref]$size, [ref]$flags)
 if ($answer -or $flags -ne 11) { throw "開き直しを頼んでいない（0x$('{0:x8}' -f $answer)、$flags）" }
 Write-Host '合格 開き直しを Windows に頼んでいる'
-& "$PSScriptRoot/icons.ps1"
 
 Add-AppxPackage next.msix -ForceApplicationShutdown
 $package = Get-AppxPackage $identity.name

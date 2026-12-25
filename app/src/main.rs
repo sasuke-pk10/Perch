@@ -250,7 +250,8 @@ fn open_settings(app: &AppHandle, section: &str) {
     .title("Perchlet の設定")
     .inner_size(560.0, 640.0)
     .min_inner_size(420.0, 420.0)
-    .build();
+    .icon(small_icon(app))
+    .and_then(WebviewWindowBuilder::build);
     // 作っただけでは、作業中の窓の後ろに開くことがある。
     if let Ok(window) = window {
         let _ = window.set_focus();
@@ -264,8 +265,8 @@ fn later(app: &AppHandle, run: impl FnOnce(&AppHandle) + Send + 'static) {
     std::thread::spawn(move || run(&app));
 }
 
-/// 窓の絵を縮めると目が潰れるので、通知領域には、その倍率の大きさで描いたものを出す。
-fn tray_icon(app: &AppHandle) -> Image<'static> {
+/// 大きい絵を縮めると目が潰れるので、通知領域とタイトルバーには、その倍率の大きさで描いたものを出す。
+fn small_icon(app: &AppHandle) -> Image<'static> {
     let monitor = app.primary_monitor().ok().flatten();
     match monitor.map_or(1.0, |monitor| monitor.scale_factor()) {
         ..1.25 => include_image!("icons/tray-16.png"),
@@ -350,7 +351,7 @@ fn main() {
             app.manage(menu.clone());
             app.manage(update);
             TrayIconBuilder::new()
-                .icon(tray_icon(app.handle()))
+                .icon(small_icon(app.handle()))
                 .tooltip("Perchlet")
                 .menu(&menu)
                 .on_menu_event(|app, event| match event.id().as_ref() {

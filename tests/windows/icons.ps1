@@ -5,6 +5,10 @@ Add-Type -Namespace Win32 -Name Theme -MemberDefinition @'
 [DllImport("user32.dll", CharSet = CharSet.Unicode)]
 public static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr w, string l, uint flags, uint wait, out IntPtr result);
 '@
+# 通知領域のアイコンは、初めは「∧」の中に隠れている。
+Get-ChildItem 'HKCU:\Control Panel\NotifyIconSettings' -ErrorAction SilentlyContinue |
+  Where-Object { $_.GetValue('ExecutablePath') -like '*Perch.exe' } |
+  ForEach-Object { Set-ItemProperty $_.PSPath IsPromoted 1 -Type DWord }
 New-Item icons -ItemType Directory -Force | Out-Null
 $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
 foreach ($theme in @{ name = 'dark'; light = 0 }, @{ name = 'light'; light = 1 }) {
