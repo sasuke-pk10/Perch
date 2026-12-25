@@ -16,7 +16,7 @@ Partner Center の画面ごとに、そのまま写せる形で置く。
 | --- | --- |
 | カテゴリ | 開発者ツール（下位分類は Utilities） |
 | 個人情報を扱うか | はい（この PC の中だけで扱う。デスクトップアプリは方針の提示が必須） |
-| プライバシーポリシー | https://github.com/sasuke-pk10/Perch/blob/main/packaging/store/privacy.md |
+| プライバシーポリシー | https://github.com/sasuke-pk10/Perchlet/blob/main/packaging/store/privacy.md |
 | サポート・Web サイト | 書かない（任意の欄。2026-12-24 に決定） |
 | OneDrive への自動バックアップ | 許可しない（プライバシーポリシーの「この PC の中だけ」に合わせる） |
 
@@ -73,7 +73,7 @@ Partner Center の欄は、手順2のコマンドを含む文を保存できな�
 > To test without an agent account:
 > 1. Start Perchlet. The settings window opens. Click 「入れる」 (Install) next to the distribution.
 > 2. Open a new WSL terminal and run:
->    `mkdir -p ~/bin && curl -fsSL https://raw.githubusercontent.com/sasuke-pk10/Perch/main/crates/perch-agent/tests/fake-claude.py -o ~/bin/claude && chmod +x ~/bin/claude && export PATH=~/bin:$PATH && claude`
+>    `mkdir -p ~/bin && curl -fsSL https://raw.githubusercontent.com/sasuke-pk10/Perchlet/main/crates/perch-agent/tests/fake-claude.py -o ~/bin/claude && chmod +x ~/bin/claude && export PATH=~/bin:$PATH && claude`
 > 3. A bird appears at the right end of the taskbar. Type `ask` and press Enter in the terminal. Hover over the bird and choose an answer; it is delivered to the terminal. `plan` shows a plan to approve. Press Ctrl+C to quit.
 > 4. To undo step 2, delete `~/bin/claude`. To undo step 1, click 「取り除く」 (Remove) in the settings window.
 >

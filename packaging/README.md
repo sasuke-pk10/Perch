@@ -16,7 +16,7 @@ Windows 用の exe だけは GitHub Actions が作る。MSIX の作成とアッ�
 3. **Push して CI の合格を待ち、exe を受け取って MSIX を作る。**
 
    ```sh
-   gh run download <CI の番号> -R sasuke-pk10/Perch -n Perch-windows-x64 -D dist/windows
+   gh run download <CI の番号> -R sasuke-pk10/Perchlet -n Perch-windows-x64 -D dist/windows
    python3 packaging/msix/build.py dist/windows dist
    ```
 
@@ -27,7 +27,7 @@ Windows 用の exe だけは GitHub Actions が作る。MSIX の作成とアッ�
 6. **ほかの欄を写す。** 説明、権限の理由、審査する人への説明などは [store/listing.md](store/listing.md)、プライバシーポリシーは [store/privacy.md](store/privacy.md) にある。画像は次で受け取る。
 
    ```sh
-   gh run download <CI の番号> -R sasuke-pk10/Perch -n store -D dist/store
+   gh run download <CI の番号> -R sasuke-pk10/Perchlet -n store -D dist/store
    ```
 
 ## アイコンを変える時
