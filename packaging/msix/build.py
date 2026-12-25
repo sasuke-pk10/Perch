@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Mac で MSIX を作る。追加の道具は要らない。署名は Store が行うので、ここではしない。
 
-使い方: python3 build.py <Perch.exe と resources のあるフォルダー> <出力する .msix か、置くフォルダー>
+使い方: python3 build.py <Perch.exe と resources.pri と resources のあるフォルダー> <出力する .msix か、置くフォルダー>
 
 フォルダーを渡すと、版ごとに残せるように Perchlet-v<版>-store-x64.msix という名前で置く。
 
@@ -68,6 +68,7 @@ def main(source, target):
     for name in ("perch-aarch64", "perch-x86_64"):
         files[f"resources/{name}"] = (source / "resources" / name).read_bytes()
         assert files[f"resources/{name}"][:4] == b"\x7fELF", f"{name} が Linux の実行ファイルでない"
+    files["resources.pri"] = (source / "resources.pri").read_bytes()
     for path in sorted((HERE / "Assets").glob("*.png")):
         files[f"Assets/{path.name}"] = path.read_bytes()
     files["AppxManifest.xml"] = manifest()

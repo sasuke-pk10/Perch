@@ -24,6 +24,8 @@ use settings::{Settings, Store};
 use tauri::{
     AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
     WindowEvent, Wry,
+    image::Image,
+    include_image,
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
 };
@@ -262,6 +264,16 @@ fn later(app: &AppHandle, run: impl FnOnce(&AppHandle) + Send + 'static) {
     std::thread::spawn(move || run(&app));
 }
 
+/// 窓の絵を縮めると目が潰れるので、通知領域には、その倍率の大きさで描いたものを出す。
+fn tray_icon(app: &AppHandle) -> Image<'static> {
+    let monitor = app.primary_monitor().ok().flatten();
+    match monitor.map_or(1.0, |monitor| monitor.scale_factor()) {
+        ..1.25 => include_image!("icons/tray-16.png"),
+        ..2.0 => include_image!("icons/tray-24.png"),
+        _ => include_image!("icons/tray-32.png"),
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
@@ -337,7 +349,8 @@ fn main() {
             // 帯の右クリックでも、同じものを出す。
             app.manage(menu.clone());
             app.manage(update);
-            let mut tray = TrayIconBuilder::new()
+            TrayIconBuilder::new()
+                .icon(tray_icon(app.handle()))
                 .tooltip("Perchlet")
                 .menu(&menu)
                 .on_menu_event(|app, event| match event.id().as_ref() {
@@ -356,11 +369,8 @@ fn main() {
                     }
                     "quit" => app.exit(0),
                     _ => {}
-                });
-            if let Some(icon) = app.default_window_icon() {
-                tray = tray.icon(icon.clone());
-            }
-            tray.build(app)?;
+                })
+                .build(app)?;
             if first_time {
                 open_settings(app.handle(), "");
             }

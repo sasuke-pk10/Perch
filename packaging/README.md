@@ -30,4 +30,10 @@ Windows 用の exe だけは GitHub Actions が作る。MSIX の作成とアッ�
    gh run download <CI の番号> -R sasuke-pk10/Perch -n store -D dist/store
    ```
 
+## アイコンを変える時
+
+`app/icons/perch.svg` と、小さいサイズ専用の `perch-16.svg`・`perch-24.svg`・`perch-32.svg` を直し、`python3 app/icons/build.py` を実行する。アプリと Store 用の画像がすべて作り直される。
+
+背景が透過なので、Windows が後ろに色の板を敷かないように、大きさごとに3種類の画像と、その目録（`resources.pri`）を同梱する。目録は Windows でしか作れないため、CI が exe と一緒に作る。見え方は、CI の `icons` に入る撮影で確かめる。
+
 最初から一般公開で出す（2026-12-24 に決定）。後から限定公開には変えられない。

@@ -93,11 +93,13 @@ jobs:
         working-directory: app
       - run: cargo clippy --locked --release -p perch-app -p perch-platform --all-targets -- -D warnings
       - run: cargo test --locked --release -p perch-app -p perch-platform
+      - run: ./packaging/msix/pri.ps1 target/release/resources.pri
       - uses: actions/upload-artifact@v7
         with:
           name: Perch-windows-x64
           path: |
             target/release/Perch.exe
+            target/release/resources.pri
             target/release/resources
 
   desktop:
@@ -174,3 +176,8 @@ jobs:
       - run: ./tests/windows/reopen.ps1
         env:
           PYTHONUTF8: 1
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: icons
+          path: icons
