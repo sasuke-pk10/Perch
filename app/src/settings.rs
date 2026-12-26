@@ -118,7 +118,7 @@ mod tests {
         assert_eq!(Store::open(path.clone()).get(), settings);
         fs::write(&path, r#"{"volume":0.2}"#).unwrap();
         assert_eq!(Store::open(path.clone()).get().look, "bird");
-        // 1.0.0 で保存した設定は、足した項目だけを既定値で補う。
+        // 前の版で保存した設定は、足した項目だけを既定値で補う。
         fs::write(
             &path,
             r#"{"look":"dot","volume":0.2,"projects":[{"folder":"~/a","name":"A"}]}"#,
